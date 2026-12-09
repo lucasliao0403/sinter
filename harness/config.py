@@ -23,8 +23,10 @@ MODAL_PREFIX = "HARNESS_MODAL_PREFIX"  # the variable whose value starts the nam
 # The model and the effort level of the agent, for each backend in harness.backends. --model names another model.
 AGENT_MODEL = {"claude": "claude-fable-5-2[1m]"}  # [1m] is a context of 1M tokens
 AGENT_EFFORT = {"claude": "high"}
-QUICK_REPEATS = 3  # how many times a practice case runs in the quick stage of a test
-TIMED_PASSES = 3  # how many times the hidden case of each kind runs in each process of the full stage of a test
+# How many times a practice case runs in the quick stage of a test, and the hidden case of each kind in each process
+# of the full stage. A GPU whose timings spread little needs fewer: HARNESS_QUICK_REPEATS and HARNESS_TIMED_PASSES.
+QUICK_REPEATS = int(os.environ.get("HARNESS_QUICK_REPEATS") or 3)
+TIMED_PASSES = int(os.environ.get("HARNESS_TIMED_PASSES") or 3)
 ROUNDS = 3  # in one arm, how many fresh processes of each version the final measurement and submit time, in turns
 SESSION_S = 3 * 3600  # the longest session of the agent
 GRACE_S = 600  # after the time of the campaign is used, the session has this long to write its handoff

@@ -27,7 +27,8 @@ AGENT_USER = "agent"
 MAX_SANDBOX_S = 24 * 3600  # Modal ends a sandbox after this long
 # What the harness in the sandbox needs from this machine's environment: the store's keys, the Modal token and prefix.
 # The store itself comes as --store.
-PASSED = (*AWS_KEYS, "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", MODAL_PREFIX)
+PASSED = (*AWS_KEYS, "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", MODAL_PREFIX, "HARNESS_QUICK_REPEATS",
+          "HARNESS_TIMED_PASSES")
 UPLOADED = ("harness", "targets", "knowledge")
 VENV = "/opt/harness-python"  # the harness's own Python; plain `python` is the one of the image
 PATH = f"{CUDA_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"  # with the CUDA tools of the image
