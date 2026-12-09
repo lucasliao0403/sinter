@@ -1,4 +1,5 @@
 import hashlib
+import importlib
 import re
 from pathlib import Path
 
@@ -42,3 +43,13 @@ def test_the_temporary_folders_of_the_tests_are_in_a_folder_of_this_worktree_and
     worktree = hashlib.sha256(str(pytestconfig.rootpath).encode()).hexdigest()[:8]
     session = tmp_path.parent  # a numbered folder of this session, locked while it runs
     assert given or (session.parent.parent.name == f"sinter-tests-{worktree}" and session.name.startswith("pytest-"))
+
+
+def test_the_runs_per_case_of_a_test_come_from_the_environment(monkeypatch):
+    from harness import config
+    monkeypatch.setenv("HARNESS_QUICK_REPEATS", "1")
+    monkeypatch.setenv("HARNESS_TIMED_PASSES", "2")
+    assert (importlib.reload(config).QUICK_REPEATS, config.TIMED_PASSES) == (1, 2)
+    monkeypatch.delenv("HARNESS_QUICK_REPEATS")
+    monkeypatch.delenv("HARNESS_TIMED_PASSES")
+    assert (importlib.reload(config).QUICK_REPEATS, config.TIMED_PASSES) == (3, 3)
