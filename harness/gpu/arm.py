@@ -131,13 +131,14 @@ def unreadable_message(path: str) -> str:
 
 class Arm:
     def __init__(self, name: str, target: str, code: Path, workdir: Path, option: str = "", home: Path | None = None):
-        """A worker of ``code``. In a test each arm has its own home and cache folders, so that no compile cache is
-        shared between arms; a scratch script gives its own ``home``, so that the caches last between its loads."""
+        """A worker of ``code``. An arm of a test gets the home folder of its fixed folder (``harness.gpu.place``),
+        with its own compile caches; a scratch script gives its own ``home``, so that the caches last between its
+        loads."""
         self.name, self.status, self.error = name, "ok", None
         self.ended = False  # the worker ended during the single-step checks, which fails no output
         self.out = workdir / name
         (self.out / "home").mkdir(parents=True)
-        home = home or self.out / "home"
+        self.home = home = home or self.out / "home"
         self.log_path = workdir / f"{name}.log"
         env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
         env |= {"PYTHONPATH": str(HARNESS_ROOT), "HOME": str(home), "TMPDIR": str(self.out / "home")}

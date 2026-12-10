@@ -21,6 +21,8 @@ The agent tests a change with `test`, which is one GPU run in two stages:
 
 The agent's commands run at the same time. The harness answers each in a thread of its own, which holds the state and the workspace while it reads or changes them and lets them go while it waits for its GPU run. On Modal each GPU run has a GPU of its own; on a GPU machine one GPU run at a time holds all the machine's GPUs, and the others wait for it. With Claude Code's background commands the agent goes on working while a test runs. A test commits the files when it starts and measures that commit, so an edit made while it runs does not change it. A test that ends after another test was kept while it ran is rejected, since it measured against an earlier best. A second test of the same files against the same best is refused while the first runs, and the GPU budget counts each run in progress at the cost of the last run.
 
+Each arm of a test starts with the compile cache of the kernels that an earlier run of the campaign compiled: the cache of the session, or else that of the best's commit. It runs its code from a fixed folder, the same in every run, and each file of the code keeps the time it had when its bytes were last placed there (`harness/gpu/place.py`). A kernel tool that names its sources by their paths and compares their times, such as `torch.utils.cpp_extension` with ninja, then builds again only what a changed file feeds.
+
 The harness stores the answer of each test and checkpoint with it, as `answer.txt`, and `kb test <test id>` shows it again. For a test from before it stored answers, `kb test` shows the record of the attempt.
 
 ## One arm and two arms

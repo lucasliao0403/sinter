@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,7 +8,7 @@ from conftest import base_job, edited
 
 from harness.adapter import starting_code
 from harness.gpu.arm import tool_env
-from harness.gpu.evaluate import CACHE_FOLDERS, DEFAULTS, restore_caches, run_job, save_caches
+from harness.gpu.evaluate import CACHE_FOLDERS, DEFAULTS, restore_cache, run_job, save_caches
 
 # The fake model with a kernel cache: it writes one file under the home folder when it is imported.
 CACHING = ("STEPS = 8", "STEPS = 8\nfrom pathlib import Path\nKERNEL = Path.home() / '.cache' / 'kernels' / 'blur'\n"
@@ -14,19 +16,21 @@ CACHING = ("STEPS = 8", "STEPS = 8\nfrom pathlib import Path\nKERNEL = Path.home
            "KERNEL.write_text('compiled')")
 
 
-def test_a_cache_keeps_only_the_files_in_the_cache_folders(tmp_path, store):
-    first, second = (SimpleNamespace(name="candidate", status="ok", out=tmp_path / name) for name in ("a", "b"))
-    kernel = first.out / "home" / ".triton" / "cache" / "kernel.so"
+def test_a_cache_keeps_only_the_files_in_the_cache_folders_with_their_exact_times(tmp_path, store):
+    first = SimpleNamespace(name="candidate", status="ok", home=tmp_path / "a", placed={"model.py": ["ab", 5]})
+    kernel = first.home / ".triton" / "cache" / "kernel.so"
     kernel.parent.mkdir(parents=True)
     kernel.write_text("compiled")
+    os.utime(kernel, ns=(1_700_000_000_123_456_789,) * 2)  # a float of seconds cannot hold this time
     (kernel.parent / "link").symlink_to("/etc/passwd")
-    (first.out / "home" / "notes.txt").write_text("not a cache")
+    (first.home / "notes.txt").write_text("not a cache")
     job = DEFAULTS | {"mode": "evaluate", "groups": ["practice"], "caches": {"candidate": {"read": ["c.tar"], "write": "c.tar"}}}
     save_caches([first], job, store)
-    (second.out / "home").mkdir(parents=True)
-    restore_caches([second], job, store)
-    assert sorted(str(path.relative_to(second.out)) for path in second.out.rglob("*") if path.is_file()) == \
-        ["home/.triton/cache/kernel.so"]
+    home = tmp_path / "b"
+    home.mkdir()
+    assert restore_cache(home, job["caches"]["candidate"], store, None) == {"model.py": ["ab", 5]}
+    assert sorted(str(path.relative_to(home)) for path in home.rglob("*") if path.is_file()) == [".triton/cache/kernel.so"]
+    assert (home / ".triton" / "cache" / "kernel.so").stat().st_mtime_ns == 1_700_000_000_123_456_789
 
 
 def test_every_folder_of_a_kernel_tool_is_in_a_stored_cache_folder(tmp_path):
@@ -58,3 +62,39 @@ def test_a_job_with_a_quick_stage_writes_the_cache_from_before_its_hidden_cases(
     run_job(job, tmp_path)
     made = json.loads(store.get("staged/result.json"))["arms"]["candidate"]
     assert made["status"] == "ok" and len(made["runs"]) == 4 and store.exists("mine.tar")
+
+
+# The fake model with a kernel cache, which also prints the path and the time of its own file.
+PLACED = (CACHING[0], CACHING[1] + "\nprint('placed', Path(__file__).resolve(), Path(__file__).stat().st_mtime_ns, "
+          "flush=True)")
+
+
+def placed(store, tmp_path: Path, name: str, arms: dict, arm: str = "candidate") -> list[str]:
+    """The folder and the time of the model's file, as the arm ``arm`` of a job of ``arms`` imported it."""
+    (tmp_path / name).mkdir()
+    run_job(base_job(store, mode="evaluate", arms={key: str(code) for key, code in arms.items()}, out=name,
+                     groups=["practice"], caches={arm: {"read": [f"{arm}.tar"], "write": f"{arm}.tar"}}),
+            tmp_path / name)
+    log = store.get(f"{name}/logs/{arm}.log").decode().splitlines()
+    path, time = next(line for line in log if line.startswith("placed")).split()[1:]
+    return [str(Path(path).parent), int(time)]
+
+
+def test_an_arm_runs_from_the_same_folder_in_each_job_and_an_unchanged_file_keeps_its_time(store, tmp_path):
+    code = edited(tmp_path, "code", *PLACED)
+    first = placed(store, tmp_path, "first", {"candidate": code})
+    newer = shutil.copytree(code, tmp_path / "newer")  # the same files, newer, as a new commit gives them
+    for path in newer.rglob("*"):
+        os.utime(path)
+    assert placed(store, tmp_path, "second", {"candidate": newer}) == first
+    with (newer / "fakemodel.py").open("a") as file:
+        file.write("# changed\n")
+    folder, time = placed(store, tmp_path, "third", {"candidate": newer})
+    assert folder == first[0] and time > first[1]
+
+
+def test_the_two_arms_of_a_job_run_from_folders_of_their_own(store, tmp_path):
+    code = edited(tmp_path, "code", *PLACED)
+    best = placed(store, tmp_path, "best", {"best": code, "candidate": code}, "best")
+    candidate = placed(store, tmp_path, "candidate", {"best": code, "candidate": code})
+    assert best[0] != candidate[0]
