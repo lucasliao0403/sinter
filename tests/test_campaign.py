@@ -58,6 +58,11 @@ def session(campaign: Campaign, tmp_path, edit, subject: str, kind: str = "1") -
     return campaign.session(arguments=[sys.executable, str(script)])
 
 
+def test_a_hypothesis_of_several_lines_is_kept_whole_on_one_line(campaign):
+    kinds, hypothesis, wrong = campaign.named_kinds(["2", "1", "fuse the norms;\n\n  cache the rotation\n"])
+    assert (kinds, hypothesis, wrong) == (["2", "1"], "fuse the norms; cache the rotation", "")
+
+
 def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     report = session(campaign, tmp_path, FAST, "compute each row once")
     state, (record,) = campaign.state, attempts(campaign.store, "fake")
