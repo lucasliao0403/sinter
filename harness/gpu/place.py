@@ -74,3 +74,10 @@ def place(source: Path, destination: Path, known: dict[str, list], after: int = 
         placed[name] = [hashed, ns]
     return placed
 
+
+
+def sync(source: Path, destination: Path, after: int = 0) -> Path:
+    """``place`` with the times of the files that ``destination`` holds now, which keeps them from one run to the
+    next. Returns ``destination``."""
+    place(source, destination, code_times(destination) if destination.is_dir() else {}, after)
+    return destination

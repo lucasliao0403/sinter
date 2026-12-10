@@ -125,6 +125,7 @@ def test_each_script_has_a_sandbox_of_its_own_with_the_campaigns_home_and_no_net
     assert command.endswith("sync /scratch/kept; }")
     sent = json.loads(made[1].files["/scratch/run/request.json"])
     assert sent["code"] == "/scratch/run/code" and sent["best"] == "/scratch/run/best"  # the best is next to the code
+    assert sent["kept"] == "/scratch/campaign" and sent["home"] == "/scratch/campaign/home"  # kept on the volume
     assert "tar -xf /scratch/run/best.tar -C /scratch/run/best" in command
 
 
@@ -279,9 +280,10 @@ def test_a_local_run_that_reaches_its_time_limit_ends_with_every_process_it_star
 
 
 def test_a_cold_script_that_reaches_the_runners_time_limit_says_so(tmp_path):
-    (tmp_path / "slow.py").write_text("import time\ntime.sleep(60)\n")
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "slow.py").write_text("import time\ntime.sleep(60)\n")
     runner = LocalRunner(str(tmp_path / "store"), timeout_s=2, homes=tmp_path / "homes")
-    result, _ = runner.scratch({"target": "fake", "campaign": "c1", "code": str(tmp_path), "script": "slow.py",
+    result, _ = runner.scratch({"target": "fake", "campaign": "c1", "code": str(tmp_path / "code"), "script": "slow.py",
                                 "arguments": [], "seconds": 60})
     assert "time limit of 2 s" in result["harness_error"]
 
