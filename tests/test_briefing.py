@@ -40,6 +40,11 @@ def test_the_briefing_explains_the_profile_of_a_test():
     assert "under the profiler" in INSTRUCTIONS and "profile <test id>" in INSTRUCTIONS
 
 
+def test_the_briefing_lets_a_test_hold_several_changes_and_name_each():
+    assert "A test may hold several changes" in INSTRUCTIONS and "Make one change" not in INSTRUCTIONS
+    assert "The hypothesis names each change of the test." in INSTRUCTIONS
+
+
 def test_the_briefing_says_what_a_scratch_run_has():
     from harness.briefing import briefing
     from harness.compare import Limits

@@ -43,10 +43,11 @@ too large for one session (see "Projects" below). If the best next change is a d
 change too large for one session, open the project now, in this session, and do its first step.
 
 1. Read this page. Use `.harness/bin/kb` and the web for more detail.
-2. Make one change to the code.
-3. Run `.harness/bin/test <kinds> "<your hypothesis, in one sentence>"`. Name the kinds of input where you expect
-   the largest gain. The harness commits the files as they are now with that sentence as the subject, and measures
-   the commit against the current best.
+2. Change the code. A test may hold several changes. The rules judge them together, and the profile in its answer
+   shows the operations and kernels whose time changed.
+3. Run `.harness/bin/test <kinds> "<your hypothesis>"`. The hypothesis names each change of the test. Name the kinds
+   of input where you expect the largest gain. The harness commits the files as they are now with the hypothesis as
+   the subject, and measures the commit against the current best.
 4. If the test ends after its quick stage, it gives no verdict. Change the files and test again.
 5. A verdict does not end the session. After a kept test the commit is the current best, and your next change starts
    from it. After a rejected test your files stay in this folder, not committed: change them and test again, or
@@ -77,7 +78,7 @@ and a kept test sets the count of evaluations in a row with no kept change to 0.
   - After the quick stage, your code makes one more {output} of the first kind that you name, under the profiler.
     This {output} is not timed for the verdict and not compared. The answer shows its profile next to {profiled}:
     the stages, the time the GPU is busy and idle, and the operations and kernels whose GPU time changed most. Use
-    it to see where your change gained or lost time.
+    it to see where your changes gained or lost time.
   - The full stage then runs every kind, your kinds first and then the smallest kind first. For each kind it
     warms the shape with one short call, then it times a hidden prompt {passes} times in a row, {turns}, and compares
     each {output} with its original. It stops after the first kind at which the commit can no longer be kept, and

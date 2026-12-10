@@ -816,12 +816,13 @@ class Campaign:
                 f"\n\nThe steps so far:\n{steps or 'none'}")
 
     def named_kinds(self, arguments: list[str]) -> tuple[list[str], str, str]:
-        """The kinds that the first words name (the first kind when none), the other words, and what is wrong."""
+        """The kinds that the first words name (the first kind when none), the other words on one line, and what is
+        wrong. One line, because the record of a commit keeps only its subject, which ends at the first blank line."""
         known = [case.kind for case in practice_cases(self.state["target"], self.workload)]
         named = list(takewhile(lambda word: word == "all" or word in known or word.isdigit(), arguments))
         kinds = known if "all" in named else named or known[:1]
         unknown = ", ".join(kind for kind in kinds if kind not in known)
-        return kinds, " ".join(arguments[len(named):]).strip(), unknown and (
+        return kinds, " ".join(" ".join(arguments[len(named):]).split()), unknown and (
             f"No kind {unknown}. Name kinds from {known[0]} to {known[-1]}, or `all`.")
 
     def commit_files(self, message: str) -> str | None:
@@ -851,7 +852,7 @@ class Campaign:
         if wrong:
             return wrong, 1
         if not (commit := self.commit_files(hypothesis)):
-            return 'Give your hypothesis: .harness/bin/test <kinds> "<one sentence>".', 1
+            return 'Give your hypothesis: .harness/bin/test <kinds> "<hypothesis>".', 1
         if commit == self.state["best"]:
             return "Nothing to test. The files are the same as the current best.", 1
         # The earlier tests of the same files against the same best: their runs pool with this test's, and their
