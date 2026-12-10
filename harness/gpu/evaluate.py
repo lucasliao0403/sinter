@@ -78,9 +78,14 @@ in memory. Nothing is timed before that read ends.
 
 A compile cache holds the kernels that an arm compiled at load. With it, the next load of the same code compiles
 less. A cache never holds anything from a hidden prompt: a job with ``stop`` packs its caches before its first
-hidden case, and any other job writes a cache only when it runs no hidden case.
+hidden case, and any other job writes a cache only when it runs no hidden case. Each arm runs its code from a fixed
+folder of the machine, ``arms/<n>`` of its folder (``harness.machine``), the n-th arm of the job, with its home
+folder next to it, and its code files keep their times from the cache (``harness.gpu.place``): a kernel tool that
+names its sources by their paths, such as ``torch.utils.cpp_extension``, builds again only what changed. A job holds
+the machine's lock of these folders while it runs.
 """
 
+import fcntl
 import gzip
 import hashlib
 import io
@@ -88,6 +93,7 @@ import json
 import math
 import os
 import secrets
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -110,6 +116,7 @@ from harness.workload import DEFAULT, cases_folder, practice_cases
 from harness.cases import Case, loads
 from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm, machine_root
+from harness.gpu.place import latest, place, set_times
 from harness.gpu.processes import end_all
 from harness.store import open_store
 from harness.checks import rule_b
@@ -250,39 +257,72 @@ def read_weights() -> None:
             AHEAD.pop().shutdown()
 
 
-def restore_caches(arms: list[Arm], job: dict, store, packed: dict[str, bytes] | None = None) -> None:
-    """Puts the stored compile caches of each arm in its home folder, before the arm loads, and then the cache that
-    this job packed for it, if any."""
+def arm_at(name: str, code: str, index: int, job: dict, store, workdir: Path, packed: dict | None = None) -> Arm:
+    """An arm that runs its code from the fixed folder ``index`` of the machine (``harness.gpu.place``), with its home
+    folder next to it, which holds its compile cache. The cache is the one that this job packed for it, if any, and
+    else the last stored one of the keys that the job reads; the times of the code files come with it."""
+    slot = machine.data() / "arms" / str(index)
+    shutil.rmtree(slot, ignore_errors=True)
+    home = slot / "home"
+    home.mkdir(parents=True)
     with spent("caches"):
-        for arm in arms:
-            home = arm.out / "home"
-            caches = job["caches"].get(arm.name, {})
-            stored = [store.get(key) for key in caches.get("read", []) if store.exists(key)]
-            for data in stored + ([packed[caches["write"]]] if packed and caches.get("write") in packed else []):
-                with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-                    tar.extractall(home, filter="data")  # no links and no paths that leave the folder
-            if os.geteuid() == 0:
-                for folder, _, names in os.walk(home):
-                    for path in [folder, *(os.path.join(folder, name) for name in names)]:
-                        os.chown(path, UNPRIVILEGED, UNPRIVILEGED)
+        known = restore_cache(home, job["caches"].get(name, {}), store, packed)
+    placed = place(Path(code), slot / "code", known, latest(home))
+    for folder in (slot.parent, slot):
+        folder.chmod(0o755)  # the user of the code under test reads its code
+    if os.geteuid() == 0:
+        for folder, _, names in os.walk(home):
+            for path in [folder, *(os.path.join(folder, name) for name in names)]:
+                os.chown(path, UNPRIVILEGED, UNPRIVILEGED, follow_symlinks=False)
+    arm = Arm(name, job["target"], slot / "code", workdir, job.get("option", ""), home)
+    arm.placed = placed
+    return arm
+
+
+TIMES = "times.json"  # in a packed cache: the exact times of its files and the times of the arm's code files
+
+
+def restore_cache(home: Path, caches: dict, store, packed: dict[str, bytes] | None) -> dict:
+    """Puts one compile cache in ``home``, with the exact times of its files. Returns the times of the code files
+    that it was built from (``harness.gpu.place.code_times``). Caches are not merged: the build of one would take the
+    times of another's code."""
+    if packed and caches.get("write") in packed:
+        data = packed[caches["write"]]
+    elif stored := [key for key in caches.get("read", []) if store.exists(key)]:
+        data = store.get(stored[-1])
+    else:
+        return {}
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        times = tar.extractfile(TIMES) if TIMES in tar.getnames() else None
+        times = json.loads(times.read()) if times else {}
+        tar.extractall(home, members=[member for member in tar if member.name != TIMES],
+                       filter="data")  # no links and no paths that leave the folder
+    set_times(home, times.get("home", {}))
+    return times.get("code", {})
 
 
 def pack_caches(arms: list[Arm], job: dict) -> dict[str, bytes]:
-    """The compile cache of each arm that works, as a tar file under the store key that the job gives for it."""
+    """The compile cache of each arm that works, as a tar file under the store key that the job gives for it, with
+    the exact times of its files and the times of the arm's code files."""
     packed = {}
     with spent("caches"):
         for arm in arms:
-            key, home = job["caches"].get(arm.name, {}).get("write"), arm.out / "home"
+            key, home = job["caches"].get(arm.name, {}).get("write"), arm.home
             if not key or arm.status != "ok":
                 continue
-            buffer, files = io.BytesIO(), 0
+            buffer, files = io.BytesIO(), {}
             with tarfile.open(fileobj=buffer, mode="w") as tar:
                 for cache in CACHE_FOLDERS:
                     for folder, _, names in os.walk(home / cache):
                         for path in sorted(Path(folder) / name for name in names):
                             if path.is_file() and not path.is_symlink():  # the code under test wrote these files
-                                tar.add(path, arcname=str(path.relative_to(home)), recursive=False)
-                                files += 1
+                                name = str(path.relative_to(home))
+                                files[name] = path.lstat().st_mtime_ns
+                                tar.add(path, arcname=name, recursive=False)
+                times = json.dumps({"home": files, "code": getattr(arm, "placed", {})}).encode()
+                info = tarfile.TarInfo(TIMES)
+                info.size = len(times)
+                tar.addfile(info, io.BytesIO(times))
             if files and buffer.tell() <= CACHE_LIMIT:
                 packed[key] = buffer.getvalue()
     return packed
@@ -538,7 +578,7 @@ def summary(arm: Arm, load: dict | None, runs: list[dict], failed_in: str | None
 
 def make_originals(job: dict, store, workdir: Path) -> dict:
     (name, code), = job["arms"].items()
-    arm = Arm(name, job["target"], Path(code), workdir, job.get("option", ""))
+    arm = arm_at(name, code, 0, job, store, workdir)
     load = arm.request({"op": "load"}, job["load_timeout_s"])
     read_weights()
     runs, chains, failed_in = [], [], None if load else "load"
@@ -714,9 +754,8 @@ def time_again(arms: list[Arm], job: dict, cases: list[Case], runs: dict[str, li
     folder = workdir / "again"
     folder.mkdir()
     folder.chmod(0o755)
-    fresh = [Arm(arm.name, job["target"], Path(job["arms"][arm.name]), folder, job.get("option", ""))
-             for arm in arms]
-    restore_caches(fresh, job, store, packed)
+    fresh = [arm_at(arm.name, job["arms"][arm.name], index, job, store, folder, packed)
+             for index, arm in enumerate(arms)]
     with spent("load"), ThreadPoolExecutor(len(fresh)) as pool:
         loaded = list(pool.map(lambda arm: arm.request({"op": "load"}, job["load_timeout_s"]), fresh))
     for arm, load in zip(fresh, loaded):
@@ -793,9 +832,7 @@ def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limit
 
 def evaluate(job: dict, store, workdir: Path) -> dict:
     cases = load_cases(job, store)
-    arms = [Arm(name, job["target"], Path(code), workdir, job.get("option", ""))
-            for name, code in job["arms"].items()]
-    restore_caches(arms, job, store)
+    arms = [arm_at(name, code, index, job, store, workdir) for index, (name, code) in enumerate(job["arms"].items())]
     practice = [case for case in cases if case.group == "practice" and (not job["stop"] or case.kind in job["quick"])
                 for _ in range(job["practice_repeats"])]  # the cases that run as whole outputs, before any hidden case
     if job["stop"]:  # then kind by kind, the smallest case first; load_cases has put each practice case first
@@ -945,8 +982,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
 def make_profile(job: dict, store, workdir: Path) -> dict:
     """Profiles one output of the practice case of every kind, each after a warm-up of its shape."""
     (name, code), = job["arms"].items()
-    arm = Arm(name, job["target"], Path(code), workdir, job.get("option", ""))
-    restore_caches([arm], job, store)
+    arm = arm_at(name, code, 0, job, store, workdir)
     load = arm.request({"op": "load"}, job["load_timeout_s"])
     read_weights()
     trace = arm.out / "trace.json"
@@ -962,7 +998,7 @@ def make_profile(job: dict, store, workdir: Path) -> dict:
 
 
 def cache_files(arm: Arm) -> int:
-    return sum(len(names) for cache in CACHE_FOLDERS for _, _, names in os.walk(arm.out / "home" / cache))
+    return sum(len(names) for cache in CACHE_FOLDERS for _, _, names in os.walk(arm.home / cache))
 
 
 def profile_load(job: dict, store, workdir: Path) -> dict:
@@ -975,9 +1011,7 @@ def profile_load(job: dict, store, workdir: Path) -> dict:
     (name, code), = job["arms"].items()
     rounds, first = [], None
     for index, (copies, profiled) in enumerate(((1, True), (1, False), (2, False))):
-        arms = [Arm(name, job["target"], Path(code), workdir / f"{index}-{copy}", job.get("option", ""))
-                for copy in range(copies)]
-        restore_caches(arms, job, store)
+        arms = [arm_at(name, code, copy, job, store, workdir / f"{index}-{copy}") for copy in range(copies)]
         before = [cache_files(arm) for arm in arms]
         request = {"op": "load", "profile": str(arms[0].out / "home" / "load_stacks.txt") if profiled else None}
         with ThreadPoolExecutor(copies) as pool:
@@ -1007,6 +1041,14 @@ def check_gpu(job: dict) -> None:
 
 
 def run_job(job: dict, workdir: Path) -> None:
+    lock = machine.data() / "arms.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as file:  # one job at a time uses the fixed folders of the arms
+        fcntl.flock(file, fcntl.LOCK_EX)
+        run_locked(job, workdir)
+
+
+def run_locked(job: dict, workdir: Path) -> None:
     job = DEFAULTS | job
     store = open_store(job.get("store"))
     started = time.time()
