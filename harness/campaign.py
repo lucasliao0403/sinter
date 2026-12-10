@@ -383,9 +383,13 @@ class Campaign:
         The best has one cache for its commit. The candidate has one for this session, and it starts from the
         cache of the best. A job writes a cache from before its first hidden case.
         """
-        prefix = f"caches/{self.state['id']}"
-        best, candidate = f"{prefix}/{self.state['best']}.tar", f"{prefix}/session-{self.state['sessions'] + 1}.tar"
+        best = self.cache(self.state["best"])
+        candidate = f"caches/{self.state['id']}/session-{self.state['sessions'] + 1}.tar"
         return {"best": {"read": [best], "write": best}, "candidate": {"read": [best, candidate], "write": candidate}}
+
+    def cache(self, commit: str) -> str:
+        """The store key of the compile cache of a commit that was the best."""
+        return f"caches/{self.state['id']}/{commit}.tar"
 
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
 
@@ -1328,15 +1332,18 @@ class Campaign:
 
     def finish(self, passes: int = TIMED_PASSES) -> dict | None:
         """Measures the final best against the starting code once more, with the hidden cases run ``passes`` times.
-        In one arm, each is loaded alone, in turns, ``ROUNDS`` times (``harness.evaluation.alternated``)."""
+        In one arm, each is loaded alone, in turns, ``ROUNDS`` times (``harness.evaluation.alternated``). Each loads
+        with the compile cache of its commit, which it does not write."""
         if self.state["best"] == self.state["base"]:
             return None
         out = f"finals/{self.state['target']}/{new_id()}"
         with scratch() as work:
             base = workspace.export(self.workspace, self.state["base"], Path(work) / "best")
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")
+            caches = {"best": {"read": [self.cache(self.state["base"])]},
+                      "candidate": {"read": [self.cache(self.state["best"])]}}
             job = evaluation_job(self.state["target"], self.runner.gpu, out, base, best, self.option, self.workload,
-                                 passes=passes, **self.checks())
+                                 passes=passes, caches=caches, **self.checks())
             if self.one_arm:
                 final = self.turn("the final measurement")
                 result = alternated(lambda jobs: self.paid(*jobs, turn=final), job, base, best, ROUNDS,

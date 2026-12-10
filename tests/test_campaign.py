@@ -987,6 +987,8 @@ def test_a_campaign_keeps_a_speed_up_and_rejects_unchanged_code_in_one_arm_or_in
     final = made.finish()
     assert final["decision"]["verdict"] == "kept"
     finals = every()[len(tests):]
+    assert all(job["caches"] == {"best": {"read": [f"caches/fake-1/{made.state['base']}.tar"]},
+                                 "candidate": {"read": [f"caches/fake-1/{made.state['best']}.tar"]}} for job in finals)
     if two_arms:
         assert [set(job["arms"]) for job in finals] == [{"best", "candidate"}] and "one_arm" not in final["decision"]
     else:  # one arm at a time, the first in turns, each round in a run of its own
