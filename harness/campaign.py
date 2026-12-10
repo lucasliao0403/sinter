@@ -852,7 +852,7 @@ class Campaign:
         if wrong:
             return wrong, 1
         if not (commit := self.commit_files(hypothesis)):
-            return 'Give your hypothesis: .harness/bin/test <kinds> "<one sentence>".', 1
+            return 'Give your hypothesis: .harness/bin/test <kinds> "<hypothesis>".', 1
         if commit == self.state["best"]:
             return "Nothing to test. The files are the same as the current best.", 1
         # The earlier tests of the same files against the same best: their runs pool with this test's, and their
