@@ -22,6 +22,9 @@ The request is a JSON file:
   arguments  the script's arguments
   seconds    the time limit of the script
   home       optional: a home folder to use, so that compile caches last between runs
+  kept       optional: a folder that lasts between runs, whose ``code`` and ``best`` take a copy of ``code`` and
+             ``best``, which the script runs from: a file whose bytes did not change keeps its time, so that a kernel
+             tool builds again only what changed (``harness.gpu.place``)
 """
 
 import base64
@@ -37,6 +40,7 @@ from pathlib import Path
 
 from harness.adapter import load_target
 from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, isolated, offline, tool_env
+from harness.gpu.place import latest, sync
 from harness.gpu.processes import SCRATCH_NAME, SCRATCH_USER, end_running
 
 STDOUT_CHARS = 8000  # the tail of stdout that comes back
@@ -96,14 +100,24 @@ def own(folder: Path, user: int) -> None:
             os.chown(path, user, user, follow_symlinks=False)
 
 
+def kept(request: dict, home: Path) -> dict:
+    """``code`` and ``best`` of the request, copied to their fixed folders in ``kept`` (``harness.gpu.place``)."""
+    folder = Path(request["kept"])
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o755)  # the user of the scripts reads the code
+    after = latest(home)
+    return {name: str(sync(Path(request[name]), folder / name, after)) for name in ("code", "best") if request.get(name)}
+
+
 def run(request: dict) -> dict:
-    code = Path(request["code"])
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         work.chmod(0o755)
         out, home = work / "out", Path(request.get("home") or work / "home")
         for folder in (out, home):
             folder.mkdir(exist_ok=True)
+        request = request | (kept(request, home) if request.get("kept") else {})
+        code = Path(request["code"])
         paths = [str(path) for path in load_target(request["target"]).import_paths(code)] + [str(HARNESS_ROOT)]
         env = environment(request, paths, home, out) | tool_env(home)
         command, identity = [sys.executable, str(code / request["script"]), *request["arguments"]], {}

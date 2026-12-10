@@ -1,12 +1,12 @@
 """A warm session: one process that runs the agent's scripts one after another, so that what one script set up stays
 for the next: the imported libraries, the CUDA setup, the kernels compiled in the process and whatever the scripts
-hold. The agent's code is imported again for each script: before a script starts, every module imported from a
-folder under ``--runs``, where each script gets a copy of the workspace, is dropped.
+hold. The agent's code is imported again for each script: before a script starts, every module imported from its
+code folder, from the best's or from a folder under ``--runs`` is dropped.
 
 ``harness.gpu.warm`` starts it and sends one JSON line per script on the ``--requests`` FIFO; it answers each with one
 JSON line on the ``--replies`` FIFO. A request:
 
-  code       the copy of the workspace, under ``--runs``: the working folder of the script
+  code       the copy of the workspace: the working folder of the script
   script     the path of the script in that folder
   arguments  its arguments
   stdout     the file that takes what it prints, and ``stderr`` the file of its errors
@@ -97,7 +97,7 @@ class Session:
 
     def run(self, request: dict) -> dict:
         code = Path(request["code"])
-        drop_modules([self.runs])
+        drop_modules([self.runs, str(code), *filter(None, [request["variables"].get("BEST_CODE")])])
         script = code / request["script"]
         sys.path[:] = [str(script.parent), *map(str, self.target.import_paths(code)), *self.path]
         for name, value in request["variables"].items():

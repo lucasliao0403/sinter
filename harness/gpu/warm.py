@@ -54,7 +54,7 @@ def end_abandoned() -> None:
 
 class WarmSession:
     def __init__(self, folder: Path, interpreter: str, target: str, option: str, env: dict[str, str]):
-        """``folder`` holds the session's files: ``runs/``, under which each script gets its copy of the workspace,
+        """``folder`` holds the session's files: ``runs/``, under which each script gets its output folder,
         its FIFOs and its log. ``env`` holds the variables of the process, ``PYTHONPATH`` with the harness among
         them."""
         self.folder, self.interpreter, self.target, self.option, self.env = folder, interpreter, target, option, env

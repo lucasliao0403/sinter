@@ -5,13 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.gpu.place import code_times, place
-
-
-def sync(source: Path, destination: Path) -> Path:
-    """Places ``source`` at ``destination`` with the times of the files that are there."""
-    place(source, destination, code_times(destination) if destination.exists() else {})
-    return destination
+from harness.gpu.place import code_times, place, sync
 
 
 def builds(code: Path, build: Path) -> bool:

@@ -162,3 +162,32 @@ def test_a_warm_local_run_keeps_what_the_script_before_set_up(tmp_path, monkeypa
     assert third["warm"]["new"] and "AttributeError" in third["stderr"]
     runner.drop_scratch("c1")
     assert not folder.exists() and "c1" not in runner.sessions
+
+
+# Builds kernel.cu of the working folder with ninja, from a build file that names the source by its absolute path, as
+# torch.utils.cpp_extension writes it, in the home folder; prints whether it built, and the folder of the source.
+NINJA = ("import os, pathlib, subprocess\nbuild = pathlib.Path(os.environ['HOME'], 'build')\nbuild.mkdir(exist_ok=True)\n"
+         "kernel = pathlib.Path('kernel.cu').resolve()\n"
+         "(build / 'build.ninja').write_text(f'rule copy\\n  command = cp $in $out\\nbuild kernel.o: copy {kernel}\\n')\n"
+         "done = subprocess.run(['ninja', '-C', str(build)], capture_output=True, text=True, check=True)\n"
+         "print('cached' if 'no work to do' in done.stdout else 'built', kernel.parent)\n")
+
+
+@pytest.mark.skipif(not shutil.which("ninja"), reason="needs ninja")
+@pytest.mark.parametrize("warm", [False, True])
+def test_a_scripts_kernel_builds_again_only_when_its_source_changed(tmp_path, warm):
+    runner = LocalRunner(str(tmp_path / "store"), homes=tmp_path / "homes")
+
+    def built(name: str, kernel: str) -> list[str]:
+        code = shutil.copytree(starting_code("fake"), tmp_path / name)  # a new copy each time, as a campaign makes
+        (code / "kernel.cu").write_text(kernel)
+        (code / "build.py").write_text(NINJA)
+        made, _ = runner.scratch({"target": "fake", "campaign": "c1", "code": str(code), "script": "build.py",
+                                  "arguments": [], "seconds": 30, "warm": warm})
+        assert made["exit_code"] == 0, made["stderr"]
+        return made["stdout"].split()
+
+    runs = [built("a", "one"), built("b", "one"), built("c", "two"), built("d", "two")]
+    runner.close()
+    assert [done for done, _ in runs] == ["built", "cached", "built", "cached"]
+    assert {folder for _, folder in runs} == {str(runner.home("c1").parent / "code")}

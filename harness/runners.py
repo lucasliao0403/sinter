@@ -32,6 +32,7 @@ from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
 from harness.gpu import scratch
 from harness.gpu.arm import unreadable, unreadable_message
+from harness.gpu.place import latest, sync
 from harness.gpu.processes import SCRATCH_USER
 from harness.gpu.warm import WarmSession, end_abandoned, new_folder
 from harness.records import record_spend
@@ -90,17 +91,19 @@ DOWNLOAD = ("from huggingface_hub import snapshot_download; import sys, json; "
             "revision=sys.argv[4] or None))")
 
 
-# The home folder of the scripts is on the sandbox's own disk, and the volume keeps it as one archive. Tools such as
-# ninja compare the times of files to the nanosecond, and the volume changes the time of a file a little after it is
-# written; the archive keeps the exact times. It is written again only when the home was restored and a file of it
-# changed, and replaced only when it is complete; ``sync`` commits it before the sandbox ends.
-LIST_HOME = "find /scratch/home -printf '%P %s %T@\\n' | sort"
-RESTORE_HOME = ("mkdir -p /scratch/home /scratch/harness && tar -xf /scratch/harness.tar -C /scratch/harness && "
-                "{ [ ! -f /scratch/kept/home.tar ] || tar -xpf /scratch/kept/home.tar -C /scratch/home; } && "
+# The folder of the campaign's scripts, with their home folder and the code that they run from (``kept`` of
+# ``harness.gpu.scratch``), is on the sandbox's own disk, and the volume keeps it as one archive. Tools such as ninja
+# compare the times of files to the nanosecond, and the volume changes the time of a file a little after it is
+# written; the archive keeps the exact times. It is written again only when it was restored and a file of it changed,
+# and replaced only when it is complete; ``sync`` commits it before the sandbox ends.
+KEPT = "/scratch/campaign"
+LIST_HOME = f"find {KEPT} ! -type d -printf '%P %s %T@\\n' | sort"
+RESTORE_HOME = (f"mkdir -p {KEPT}/home /scratch/harness && tar -xf /scratch/harness.tar -C /scratch/harness && "
+                f"{{ [ ! -f /scratch/kept/campaign.tar ] || tar -xpf /scratch/kept/campaign.tar -C {KEPT}; }} && "
                 f"{LIST_HOME} > /scratch/run/home.list")
 SAVE_HOME = (f"[ ! -f /scratch/run/home.list ] || {LIST_HOME} | cmp -s - /scratch/run/home.list || "
-             "{ tar --format=posix -cf /scratch/kept/home.tar.part -C /scratch/home . && "
-             "mv /scratch/kept/home.tar.part /scratch/kept/home.tar && sync /scratch/kept; }")
+             f"{{ tar --format=posix -cf /scratch/kept/campaign.tar.part -C {KEPT} . && "
+             "mv /scratch/kept/campaign.tar.part /scratch/kept/campaign.tar && sync /scratch/kept; }")
 
 
 def filled(arguments: tuple[str, ...], weights: str, job: str) -> list[str]:
@@ -279,12 +282,15 @@ class LocalRunner:
         return done.stdout
 
     def home(self, campaign: str) -> Path:
-        return self.homes / campaign
+        """The home folder of the scripts of a campaign. Next to it, ``code`` and ``best`` hold the code that a script
+        runs from (``harness.gpu.scratch``)."""
+        return self.homes / campaign / "home"
 
     def scratch(self, request: dict, turn: machine.Turn = machine.Turn()) -> tuple[dict, Run]:
         self.check_readable([request["code"], *([request["best"]] if request.get("best") else [])])
         home = self.home(request["campaign"])
         home.mkdir(parents=True, exist_ok=True)
+        home.parent.chmod(0o755)  # the user of the scripts reads the code next to its home
         # Every script holds the lock, also on a CPU: the end of one script acts on every process of its user.
         with machine.hold_gpus(turn=turn):
             start = time.time()
@@ -299,7 +305,8 @@ class LocalRunner:
             folder = Path(folder)
             self.stage(folder, request["target"], [])
             sent = folder / "request.json"
-            sent.write_text(json.dumps(request | {"home": str(home)} | self.practice(request, folder)))
+            sent.write_text(json.dumps(request | {"home": str(home), "kept": str(home.parent)}
+                                       | self.practice(request, folder)))
             printed, timed_out = self.call(folder, "harness.gpu.scratch", sent)
             lines = printed.strip().splitlines()
             try:
@@ -318,9 +325,9 @@ class LocalRunner:
         return {}
 
     def warm_run(self, request: dict, home: Path) -> dict:
-        """Runs a script in the warm session of its campaign, which starts when it has none. The script gets a copy
-        of its code and of the best's in the session's folder, which last as long as the session's folder does: what
-        a session holds from an earlier script can still import from them."""
+        """Runs a script in the warm session of its campaign, which starts when it has none. The script runs its code
+        and the best's from the fixed folders next to the home folder, as a cold script does, where a file whose bytes
+        did not change keeps its time (``harness.gpu.place``)."""
         session = self.sessions.get(request["campaign"])
         if session is None:
             folder = new_folder()
@@ -335,10 +342,11 @@ class LocalRunner:
             self.own([folder / "tmp", home])
         number = len(list(session.runs.glob("*"))) + 1 if session.runs.exists() else 1
         run = session.runs / str(number)
-        copies = {name: shutil.copytree(request[name], run / name, symlinks=True)
+        after = latest(home)
+        copies = {name: sync(Path(request[name]), home.parent / name, after)
                   for name in ("code", "best") if request.get(name)}
         out = run / "out"
-        out.mkdir()
+        out.mkdir(parents=True)
         self.own([run, out])
         done = session.run({"code": str(copies["code"]), "script": request["script"], "arguments": request["arguments"],
                             "stdout": str(run / "stdout"), "stderr": str(run / "stderr"),
@@ -378,7 +386,7 @@ class LocalRunner:
     def drop_scratch(self, campaign: str) -> None:
         """Ends the warm session of a campaign that has ended, and removes the home folder of its scripts."""
         self.drop_session(campaign)
-        shutil.rmtree(self.home(campaign), ignore_errors=True)
+        shutil.rmtree(self.home(campaign).parent, ignore_errors=True)
 
 
 def tar_bytes(folder: Path, keep=lambda path: True) -> bytes:
@@ -630,7 +638,7 @@ class ModalRunner:
         for name, folder in folders.items():
             box.filesystem.write_bytes(tar_bytes(Path(folder)), f"{path}/{name}.tar")
             unpack.append(f"rm -rf {path}/{name} && mkdir {path}/{name} && tar -xf {path}/{name}.tar -C {path}/{name}")
-        remote = request | {name: f"{path}/{name}" for name in folders} | {"home": "/scratch/home"}
+        remote = request | {name: f"{path}/{name}" for name in folders} | {"home": f"{KEPT}/home", "kept": KEPT}
         box.filesystem.write_text(json.dumps(remote), f"{path}/request.json")
         process = box.exec("bash", "-c", " && ".join([*unpack, RESTORE_HOME]) + " && cd /scratch/harness && "
                            f"python -m harness.gpu.scratch {path}/request.json; {SAVE_HOME}",
