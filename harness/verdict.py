@@ -506,13 +506,14 @@ def with_stored(rows: list[dict], times: dict | None) -> list[dict]:
 
 def times_of(result: dict, limits: Limits, arm: str) -> dict:
     """The times of one arm of a result, to be stored as the times of the best for later tests in one arm: the runs
-    of each hidden kind with their processes, the time of each practice case by kind (``timed``), and the peak GPU
-    memory."""
+    of each hidden kind with their processes, the time of each practice case by kind (``timed``), the peak GPU
+    memory, and the time of its load."""
     rows = hidden_report(result, limits, arm)
     return {"kinds": {row["kind"]: {"best_runs": row["candidate_runs"], "best_processes": row["processes"]}
                       for row in rows},
             "practice": {row["kind"]: row["candidate_seconds"] for row in practice_report(result, limits, arm)},
-            "peak_memory_bytes": memory([], result["arms"][arm]["runs"], Rule())["candidate_bytes"]}
+            "peak_memory_bytes": memory([], result["arms"][arm]["runs"], Rule())["candidate_bytes"],
+            "load_seconds": result["arms"][arm].get("load_seconds")}
 
 
 def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> list[dict]:
