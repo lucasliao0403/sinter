@@ -404,6 +404,19 @@ def test_where_the_machine_allows_no_network_of_its_own_an_arm_runs_with_the_net
         arm_module.isolated.cache_clear()
 
 
+def test_a_stopped_arm_leaves_no_file_open(tmp_path):
+    opened = set(os.listdir("/proc/self/fd"))
+    arm = Arm("candidate", "fake", TARGETS / "fake" / "code", tmp_path / "work")
+    try:
+        assert arm.request({"op": "load"}, 60) is not None, arm.log_tail()
+    finally:
+        arm.stop()
+        arm.stop()  # a request that failed already stopped it
+    assert not set(os.listdir("/proc/self/fd")) - opened
+    # a request to an arm that was stopped on purpose is not a crash of the worker
+    assert arm.request({"op": "load"}, 60) is None and arm.status == "ok", arm.status
+
+
 def test_a_harness_that_does_not_run_as_root_warns_that_the_code_under_test_runs_as_its_user(monkeypatch):
     monkeypatch.setattr(arm_module.os, "geteuid", lambda: 1000)
     assert "does not run as root" in arm_module.isolation_warning()
