@@ -135,6 +135,18 @@ def timings_text(speed: dict, looks: list[dict], rule: Rule, one_arm: bool = Fal
                    f"again: {rule.looks} looks at most.")
 
 
+def load_text(result: dict) -> str:
+    """How long the arms of a test took to load, or "" when the candidate did not load."""
+    arms = result["arms"]
+    mine = arms["candidate"].get("load_seconds")
+    best = arms["best"].get("load_seconds") if "best" in arms else (stored_times(result) or {}).get("load_seconds")
+    if mine is None:
+        return ""
+    return (f"Your commit loaded in {mine:.1f} s" + (f", the current best in {best:.1f} s" if best is not None else "")
+            + ". A load includes the kernels that the code compiles then, unless an earlier load of the campaign "
+            "compiled them from the same files.")
+
+
 def mode_text(one_arm: bool, rule: Rule) -> str:
     """Which arms a test loads, for the agent."""
     if not one_arm:
@@ -383,9 +395,13 @@ class Campaign:
         The best has one cache for its commit. The candidate has one for this session, and it starts from the
         cache of the best. A job writes a cache from before its first hidden case.
         """
-        prefix = f"caches/{self.state['id']}"
-        best, candidate = f"{prefix}/{self.state['best']}.tar", f"{prefix}/session-{self.state['sessions'] + 1}.tar"
+        best = self.cache(self.state["best"])
+        candidate = f"caches/{self.state['id']}/session-{self.state['sessions'] + 1}.tar"
         return {"best": {"read": [best], "write": best}, "candidate": {"read": [best, candidate], "write": candidate}}
+
+    def cache(self, commit: str) -> str:
+        """The store key of the compile cache of a commit that was the best."""
+        return f"caches/{self.state['id']}/{commit}.tar"
 
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
 
@@ -458,7 +474,7 @@ class Campaign:
         self.lend_profile(out, result)
         table = self.practice_table(result, f"Each practice prompt ran {QUICK_REPEATS} times. The time is the mean "
                                             "of the runs after the first.")
-        return "\n\n".join(part for part in (table, self.profile_answer(out)) if part), 0
+        return "\n\n".join(part for part in (table, load_text(result), self.profile_answer(out)) if part), 0
 
     def lend_profile(self, out: str, result: dict) -> None:
         """In one arm, the profile of the best's practice output of the profiled kind, from the start of the session,
@@ -1328,15 +1344,18 @@ class Campaign:
 
     def finish(self, passes: int = TIMED_PASSES) -> dict | None:
         """Measures the final best against the starting code once more, with the hidden cases run ``passes`` times.
-        In one arm, each is loaded alone, in turns, ``ROUNDS`` times (``harness.evaluation.alternated``)."""
+        In one arm, each is loaded alone, in turns, ``ROUNDS`` times (``harness.evaluation.alternated``). Each loads
+        with the compile cache of its commit, which it does not write."""
         if self.state["best"] == self.state["base"]:
             return None
         out = f"finals/{self.state['target']}/{new_id()}"
         with scratch() as work:
             base = workspace.export(self.workspace, self.state["base"], Path(work) / "best")
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")
+            caches = {"best": {"read": [self.cache(self.state["base"])]},
+                      "candidate": {"read": [self.cache(self.state["best"])]}}
             job = evaluation_job(self.state["target"], self.runner.gpu, out, base, best, self.option, self.workload,
-                                 passes=passes, **self.checks())
+                                 passes=passes, caches=caches, **self.checks())
             if self.one_arm:
                 final = self.turn("the final measurement")
                 result = alternated(lambda jobs: self.paid(*jobs, turn=final), job, base, best, ROUNDS,

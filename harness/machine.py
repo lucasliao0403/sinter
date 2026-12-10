@@ -39,7 +39,8 @@ def weights_dir() -> Path:
 
 
 def scratch_homes() -> Path:
-    """One home folder for the scratch runs of each campaign, with the compile caches of its scripts."""
+    """One folder for the scratch runs of each campaign: the home folder with the compile caches of its scripts, and
+    the code that they run from."""
     return data() / "scratch"
 
 

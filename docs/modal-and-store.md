@@ -16,7 +16,8 @@ On a machine with NVIDIA GPUs, everything runs on the machine: `sinter setup --t
 - `python/<target>-<hash>`: the GPU Python of a target, a new one for each version of its `runtime.json`, with the CUDA toolkit of the kernel tools in its `cuda` folder, and `python/interpreters`, the Python that uv installed for it.
 - `weights/<folder>`: the weights, as on the Modal volume.
 - `store`: the store, when `--store` and `HARNESS_STORE` name none. It is readable by its owner only.
-- `scratch/<campaign id>`: the home folder of the scratch runs of a campaign, with their compile caches. The campaign removes it when it ends.
+- `scratch/<campaign id>`: the scratch runs of a campaign: their home folder `home`, with their compile caches, and the code that they run from, `code` and `best`. The campaign removes it when it ends.
+- `arms/<n>`: the fixed folder of the n-th arm of an evaluation, with its code and its home folder, which the next evaluation replaces; `arms.lock` is held while an evaluation uses them.
 - `gpu.lock`: a GPU run holds it while it runs, so that no run times while another uses the GPUs. A test or a scratch run of the agent waits for it.
 
 Each run gets a copy of the harness and of the code of its arms in a temporary folder, so the repository can be in a home folder. A target without a GPU Python, such as the fake target, runs in the harness's own Python, which user 65532, the user of the code under test, must reach: on Ubuntu, whose home folders let no other user in, `chmod o+x ~`. Run the commands with sudo: the code under test then runs as user 65532, in a network of its own, and the agent as the user that ran sudo (see [Security](security.md)).
