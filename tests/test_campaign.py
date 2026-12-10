@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import sys
 import threading
@@ -962,6 +963,7 @@ def test_a_campaign_keeps_a_speed_up_and_rejects_unchanged_code_in_one_arm_or_in
                       "out['fast'] = run('.harness/bin/test', 'all', 'compute each row once')\n"
                       "out['kb'] = run('.harness/bin/kb', 'attempts')")
     assert "Verdict: rejected." in report["same"] and "Verdict: kept." in report["fast"]
+    assert re.search(r"Your commit loaded in [\d.]+ s, the current best in [\d.]+ s\.", report["fast"])
     every = lambda: [job for jobs in sent for job in jobs if job["mode"] == "evaluate"]
     tests = every()
     if two_arms:

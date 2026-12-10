@@ -135,6 +135,18 @@ def timings_text(speed: dict, looks: list[dict], rule: Rule, one_arm: bool = Fal
                    f"again: {rule.looks} looks at most.")
 
 
+def load_text(result: dict) -> str:
+    """How long the arms of a test took to load, or "" when the candidate did not load."""
+    arms = result["arms"]
+    mine = arms["candidate"].get("load_seconds")
+    best = arms["best"].get("load_seconds") if "best" in arms else (stored_times(result) or {}).get("load_seconds")
+    if mine is None:
+        return ""
+    return (f"Your commit loaded in {mine:.1f} s" + (f", the current best in {best:.1f} s" if best is not None else "")
+            + ". A load includes the kernels that the code compiles then, unless an earlier load of the campaign "
+            "compiled them from the same files.")
+
+
 def mode_text(one_arm: bool, rule: Rule) -> str:
     """Which arms a test loads, for the agent."""
     if not one_arm:
@@ -462,7 +474,7 @@ class Campaign:
         self.lend_profile(out, result)
         table = self.practice_table(result, f"Each practice prompt ran {QUICK_REPEATS} times. The time is the mean "
                                             "of the runs after the first.")
-        return "\n\n".join(part for part in (table, self.profile_answer(out)) if part), 0
+        return "\n\n".join(part for part in (table, load_text(result), self.profile_answer(out)) if part), 0
 
     def lend_profile(self, out: str, result: dict) -> None:
         """In one arm, the profile of the best's practice output of the profiled kind, from the start of the session,
