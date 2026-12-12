@@ -133,7 +133,7 @@ def run(request: dict) -> dict:
             process = subprocess.Popen(command, cwd=code, env=env, stdin=subprocess.DEVNULL, stdout=printed,
                                        stderr=errors, start_new_session=True, **identity)
             try:
-                exit_code = process.wait(timeout=request["seconds"])
+                process.wait(timeout=request["seconds"])
             except subprocess.TimeoutExpired:
                 timed_out = True
             # The script's own children end with it, also those that left its process group.
