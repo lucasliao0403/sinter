@@ -30,6 +30,7 @@ from pathlib import Path
 from harness import machine, practice
 from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
+from harness.errors import HarnessError
 from harness.gpu import scratch
 from harness.gpu.arm import machine_root, unreadable, unreadable_message
 from harness.gpu.place import latest, sync
@@ -195,12 +196,12 @@ class LocalRunner:
             from harness.install import gpu_python
 
             if not (python := gpu_python(target)):
-                raise SystemExit(f"This machine has no GPU Python for {target}. Run: sinter setup --target {target}")
+                raise HarnessError(f"This machine has no GPU Python for {target}. Run: sinter setup --target {target}")
             if not (found := machine.gpu_name()):
-                raise SystemExit("This machine has no NVIDIA GPU that nvidia-smi lists.")
+                raise HarnessError("This machine has no NVIDIA GPU that nvidia-smi lists.")
             self.interpreter, self.gpu, self.weights = python, found, machine.weights_dir()
         if gpu and gpu != self.gpu:
-            raise SystemExit(f"The run is for {gpu}, and this machine has {self.gpu}. --gpu picks a Modal GPU, with "
+            raise HarnessError(f"The run is for {gpu}, and this machine has {self.gpu}. --gpu picks a Modal GPU, with "
                              "--modal; CUDA_VISIBLE_DEVICES limits the GPUs of this machine.")
 
     @property
@@ -209,9 +210,9 @@ class LocalRunner:
         return 0.0 if self.weights else dollars_per_second(self.gpu)
 
     def check_readable(self, paths: list) -> None:
-        """Ends the harness when the user of the code under test cannot read the GPU Python or ``paths``."""
+        """Raises a HarnessError when the user of the code under test cannot read the GPU Python or ``paths``."""
         if path := unreadable(paths, str(self.interpreter)):
-            raise SystemExit(unreadable_message(path))
+            raise HarnessError(unreadable_message(path))
 
     def stage(self, folder: Path, target: str, arms: list[str]) -> dict[str, str]:
         """Puts the harness in ``folder/harness`` and a copy of each arm's code in ``folder/code/<n>``. Returns the
@@ -454,7 +455,8 @@ class ModalRunner:
             if not (missing := [path for path, size in wanted.items() if shown.get(path) != size]):
                 return
             time.sleep(10)
-        raise SystemExit(f"after 15 minutes the weights volume still lacks {len(missing)} files, such as {missing[0]}")
+        raise HarnessError(f"after 15 minutes the weights volume still lacks {len(missing)} files, such as "
+                           f"{missing[0]}")
 
     def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
                gpu: bool = False) -> str:

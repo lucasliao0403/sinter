@@ -14,6 +14,7 @@ import pytest
 from harness.adapter import TARGETS
 from harness import hosts
 from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_type
+from harness.errors import HarnessError
 from harness.gpu import arm as arm_module
 from harness.gpu.arm import UNPRIVILEGED, Arm, offline, unreadable, unreadable_message
 from harness.runners import (RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume,
@@ -217,7 +218,7 @@ def test_a_local_scratch_run_ends_at_once_when_the_user_of_the_script_cannot_rea
     (hidden / "code").mkdir(parents=True)
     hidden.chmod(0o700)
     assert unreadable([TARGETS / "fake" / "code", tmp_path / "missing"]) is None
-    with pytest.raises(SystemExit, match=f"cannot read {hidden / 'code'}"):
+    with pytest.raises(HarnessError, match=f"cannot read {hidden / 'code'}"):
         LocalRunner(str(tmp_path / "store")).scratch({"target": "fake", "campaign": "c1", "code": str(hidden / "code"),
                                                       "script": "try.py", "arguments": [], "seconds": 30})
 
@@ -255,10 +256,10 @@ def test_a_local_gpu_run_uses_the_targets_gpu_python_the_machines_gpus_and_costs
     monkeypatch.setattr("harness.machine.gpu_name", lambda: "B200:8")
     runner = LocalRunner("store", "flux3_klein")
     assert (runner.interpreter, runner.gpu, runner.price) == (Path("/gpu/bin/python"), "B200:8", 0.0)
-    with pytest.raises(SystemExit, match="for H100, and this machine has B200:8"):
+    with pytest.raises(HarnessError, match="for H100, and this machine has B200:8"):
         LocalRunner("store", "flux3_klein", gpu="H100")
     monkeypatch.setattr("harness.install.gpu_python", lambda target: None)
-    with pytest.raises(SystemExit, match="sinter setup --target flux3_klein"):
+    with pytest.raises(HarnessError, match="sinter setup --target flux3_klein"):
         LocalRunner("store", "flux3_klein")
     assert LocalRunner("store", "fake").gpu == "cpu"  # a target with no runtime runs on the CPU
 
