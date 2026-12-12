@@ -1,10 +1,10 @@
-from harness.briefing import INSTRUCTIONS, SCRATCH, kernel_tools, machine, packages
+from harness.briefing import INSTRUCTIONS, SCRATCH, STRATEGY, WEB, kernel_tools, machine, packages
 
 
 def test_the_briefing_names_the_pinned_packages():
     assert "torch==" in packages("flux3_klein")
     assert packages("fake") == "not listed"
-    assert "{packages}" in INSTRUCTIONS and "{hosts}" in INSTRUCTIONS
+    assert "{packages}" in INSTRUCTIONS and "{web}" in INSTRUCTIONS and "{web}" in STRATEGY and "{hosts}" in WEB
 
 
 def test_the_briefing_says_what_this_machine_has_of_the_gpu_box():
