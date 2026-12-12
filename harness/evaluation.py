@@ -7,7 +7,7 @@ from pathlib import Path
 from harness.adapter import TARGETS, starting_code
 from harness.compare import Limits
 from harness.config import gpu_type
-from harness.errors import HarnessError
+from harness.errors import LOG_TAIL, HarnessError
 from harness.store import open_store
 from harness.workload import DEFAULT, hidden_key, shares
 
@@ -95,6 +95,14 @@ def alternated(run, job: dict, best: Path, candidate: Path, rounds: int, store_u
 
 def read_result(store_uri: str, out: str) -> dict:
     return json.loads(open_store(store_uri).get(f"{out}/result.json"))
+
+
+def ran_result(store_uri: str, out: str, log: str, run: str = "the run") -> dict:
+    """``read_result``, or a HarnessError with the end of the run's ``log`` when ``run`` wrote no result."""
+    try:
+        return read_result(store_uri, out)
+    except Exception as error:
+        raise HarnessError(f"{run} wrote no result: {error!r}\n{log[-LOG_TAIL:]}")
 
 
 def limits_key(gpu: str, option: str = "", workload: str = DEFAULT) -> str:

@@ -42,7 +42,7 @@ from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import DEFAULT, practice_cases
 from harness.errors import LOG_TAIL, HarnessError
 from harness.compare import MAX_DIFFERENCE, Limits, StepLimits, within
-from harness.evaluation import base_job, read_result
+from harness.evaluation import base_job, ran_result, read_result
 from harness.gpu.evaluate import original_key
 from harness.store import open_store
 from harness.verdict import Rule, arm_outcomes, decide, times_of
@@ -136,10 +136,7 @@ def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, 
           f"${sum(run.dollars for run in done):.2f}, run id {run_id}")
     results = []
     for job, ran in zip(jobs, done):
-        try:
-            result = read_result(runner.store, job["out"])
-        except Exception as error:
-            raise HarnessError(f"job {job['out']} wrote no result: {error!r}\n{ran.log[-LOG_TAIL:]}")
+        result = ran_result(runner.store, job["out"], ran.log, f"job {job['out']}")
         if "harness_error" in result:
             raise HarnessError(result["harness_error"] + ran.log[-LOG_TAIL:])
         results += [(entry, result) for entry in entries if entry["name"] in job["arms"]]

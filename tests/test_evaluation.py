@@ -1,8 +1,11 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from harness.compare import Limits
-from harness.evaluation import alternated
+from harness.errors import LOG_TAIL, HarnessError
+from harness.evaluation import alternated, ran_result
 from harness.store import open_store
 from harness.verdict import decide
 
@@ -43,3 +46,12 @@ def test_a_round_with_no_result_is_a_harness_error_and_the_last(tmp_path):
     assert decide(result, Limits(1.0, 2.0))["verdict"] == "error"
     lost, sent = rounds_of(tmp_path / "first", "ok", missing=(1,))
     assert len(sent) == 1 and "harness_error" in lost and lost["job"]["out"] == "attempts/fake/1"
+
+
+def test_a_run_that_wrote_no_result_stops_with_the_end_of_its_log(tmp_path):
+    store = open_store(str(tmp_path))
+    store.put("run-1/result.json", b'{"arms": {}}')
+    assert ran_result(str(tmp_path), "run-1", "log") == {"arms": {}}
+    with pytest.raises(HarnessError, match="^job run-2 wrote no result: FileNotFoundError") as stopped:
+        ran_result(str(tmp_path), "run-2", "x" * LOG_TAIL + "the end", "job run-2")
+    assert str(stopped.value).endswith("\n" + ("x" * LOG_TAIL + "the end")[-LOG_TAIL:])

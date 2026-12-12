@@ -22,7 +22,8 @@ from harness.config import CAMPAIGNS, ROUNDS, load_env, store_uri
 from harness.errors import LOG_TAIL, entry
 from harness.export import code_patches, export_branch
 from harness.gpu.arm import isolation_warning, unreadable, unreadable_message
-from harness.evaluation import alternated, evaluation_job, limits, limits_key, originals_job, read_result
+from harness.evaluation import (alternated, evaluation_job, limits, limits_key, originals_job, ran_result,
+                                read_result)
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
 from harness.records import attempts, load_state, new_id
@@ -128,10 +129,7 @@ def originals(args) -> None:
     run = run_on.run([originals_job(args.target, run_on.gpu, out, target_option(args), workload(args),
                                     repeats=args.repeats, **options(args))])
     # A case that already has an original is skipped, so a second set of cases adds only its own originals.
-    try:
-        result = read_result(run_on.store, out)
-    except Exception as error:
-        raise SystemExit(f"the run wrote no result: {error!r}\n{run.log[-LOG_TAIL:]}")
+    result = ran_result(run_on.store, out, run.log)
     report_run(run, result)
     arm = result.get("arms", {}).get("original")
     if not arm or arm["status"] != "ok":
