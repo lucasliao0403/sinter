@@ -12,7 +12,6 @@ import time
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
-from types import SimpleNamespace
 
 from harness import calibration, cleanup, hosts, install, keys, machine, report, runtime, smoke
 from harness.adapter import load_target, names, option_text, starting_code
@@ -27,7 +26,7 @@ from harness.evaluation import (alternated, evaluation_job, limits, limits_file,
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
 from harness.records import attempts, load_state, new_id
-from harness.runners import LocalRunner, ModalRunner, Run, confirm
+from harness.runners import ModalRunner, Run, Runner, StoreReader, confirm, make_runner
 from harness.store import open_store
 from harness.verdict import decide, hidden_report, kind_table
 from harness.workload import DEFAULT, check
@@ -60,20 +59,14 @@ def store_of(args) -> str:
     return args.store or store_uri(None if remote else machine.default_store())
 
 
-def runner(args):
-    if on_modal(args):
-        return ModalRunner(args.target, store_of(args), args.gpu)
-    local = LocalRunner(store_of(args), args.target, args.gpu)
-    local.check_readable([])  # before the warning: the check of the network of its own needs its Python too
-    if warning := isolation_warning(str(local.interpreter)):
+def runner(args) -> Runner:
+    made = make_runner(args.target, store_of(args), args.gpu, modal=on_modal(args))
+    if isinstance(made, ModalRunner):
+        return made
+    made.check_readable([])  # before the warning: the check of the network of its own needs its Python too
+    if warning := isolation_warning(str(made.interpreter)):
         print(warning, flush=True)
-    return local
-
-
-def reader(args) -> SimpleNamespace:
-    """What a campaign needs of a runner when the command runs nothing: the store and the GPU name. It works on a
-    machine without the campaign's GPUs."""
-    return SimpleNamespace(store=store_of(args), gpu=args.gpu)
+    return made
 
 
 def paid(args, gpu: str, caps: dict | None = None) -> None:
@@ -433,12 +426,12 @@ def export(args) -> None:
     if args.campaign:
         stored_state(args, args.campaign)
         with tempfile.TemporaryDirectory() as parent:
-            current = Campaign.restore(Path(parent) / args.campaign, reader(args))
+            current = Campaign.restore(Path(parent) / args.campaign, StoreReader(store_of(args), args.gpu))
             branch = export_branch(current.state, current.workspace)
     elif args.folder:
         state = json.loads((args.folder / "state.json").read_text())
         args.target, args.gpu = state["target"], state["gpu"]
-        current = Campaign(args.folder, reader(args))
+        current = Campaign(args.folder, StoreReader(store_of(args), args.gpu))
         branch = export_branch(current.state, current.workspace)
     else:
         raise SystemExit("Give --campaign or --folder.")

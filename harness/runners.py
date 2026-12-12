@@ -26,6 +26,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from harness import machine, practice, runtime
 from harness.adapter import TARGETS, load_target
@@ -46,6 +47,38 @@ class Run:
     seconds: float
     dollars: float
     log: str
+
+
+class Runner(Protocol):
+    """What the harness needs of a place where GPU runs and the agent's scripts run: ``LocalRunner``, ``ModalRunner``
+    and ``StoreReader``."""
+
+    warm: bool  # whether a script can run in a warm session of its campaign, which lasts between scripts
+    shared: bool  # whether the GPU runs take turns on the GPUs of one machine
+    store: str  # the store that the jobs write to
+    gpu: str  # the GPU name of the runs, or "cpu"
+
+    @property
+    def price(self) -> float:
+        """Dollars per second of a run."""
+
+    def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
+        """Runs jobs of ``harness.gpu.evaluate``."""
+
+    def scratch(self, request: dict, turn: machine.Turn = machine.Turn()) -> tuple[dict, Run]:
+        """Runs a script of the agent (``harness.gpu.scratch``). Returns its result and the paid run."""
+
+    def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
+               gpu: bool = False) -> str:
+        """Runs a Python script with ``files`` next to it. Returns what it printed."""
+
+    def drop_scratch(self, campaign: str) -> None:
+        """Removes what the scripts of a campaign that has ended kept."""
+
+
+def make_runner(target: str | None, store: str, gpu: str | None = None, modal: bool = False) -> Runner:
+    """The runner of ``target``: on Modal with ``modal``, else on this machine."""
+    return ModalRunner(target, store, gpu) if modal else LocalRunner(store, target, gpu)
 
 
 def confirm(gpu: str | None, yes: bool, more: str | None = None) -> None:
@@ -327,6 +360,30 @@ class LocalRunner:
         """Ends the warm session of a campaign that has ended, and removes the home folder of its scripts."""
         self.drop_session(campaign)
         shutil.rmtree(self.home(campaign).parent, ignore_errors=True)
+
+
+class StoreReader:
+    """The runner of a command that runs nothing and only reads the store. It works on a machine without the GPUs of
+    ``gpu``."""
+
+    warm = shared = False
+    price = 0.0
+
+    def __init__(self, store: str, gpu: str):
+        self.store, self.gpu = store, gpu
+
+    def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
+        raise HarnessError("This command only reads the store and runs no job.")
+
+    def scratch(self, request: dict, turn: machine.Turn = machine.Turn()) -> tuple[dict, Run]:
+        raise HarnessError("This command only reads the store and runs no script.")
+
+    def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
+               gpu: bool = False) -> str:
+        raise HarnessError("This command only reads the store and runs no script.")
+
+    def drop_scratch(self, campaign: str) -> None:
+        raise HarnessError("This command only reads the store and removes nothing.")
 
 
 def tar_bytes(folder: Path, keep=lambda path: True) -> bytes:
