@@ -135,6 +135,11 @@ def timings_text(speed: dict, looks: list[dict], rule: Rule, one_arm: bool = Fal
                    f"again: {rule.looks} looks at most.")
 
 
+def harness_failed(result: dict) -> bool:
+    """Whether the harness failed in a test, which is no fault of the change."""
+    return "harness_error" in result or result["arms"].get("best", {"status": "ok"})["status"] != "ok"
+
+
 def load_text(result: dict) -> str:
     """How long the arms of a test took to load, or "" when the candidate did not load."""
     arms = result["arms"]
@@ -466,7 +471,7 @@ class Campaign:
     def quick_answer(self, out: str, result: dict) -> tuple[str, int]:
         """What the agent sees of the practice cases of a test, with the profiles of the two arms, or in one arm with
         the profile of the best from the start of the session."""
-        if "harness_error" in result or result["arms"].get("best", {"status": "ok"})["status"] != "ok":
+        if harness_failed(result):
             return "The harness failed. This is not a fault of your change. Try again.", 1
         arm = result["arms"]["candidate"]
         if arm["status"] != "ok" and arm["failed_in"] != "hidden":
@@ -739,6 +744,8 @@ class Campaign:
                                              practice_repeats=QUICK_REPEATS, profile=kinds[0], caches=self.caches(),
                                              **self.checks())
         quick, code = self.quick_answer(out, result)
+        if harness_failed(result):
+            return quick, code
         rows = practice_report(result, self.limits) if not code else []
         if code or not all(row["pass"] for row in rows):
             return (f"{quick}\nThe checkpoint failed: the {self.output}s must all be correct. Nothing is stored. "

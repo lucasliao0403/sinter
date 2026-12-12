@@ -792,6 +792,20 @@ def test_a_checkpoint_passes_a_reordering_by_rule_b(campaign, tmp_path):
     assert REORDER[1] in page["start"]  # the next step starts from the stored files
 
 
+def test_a_checkpoint_where_the_harness_failed_says_only_that(campaign, tmp_path, monkeypatch):
+    evaluate = campaign.evaluate
+
+    def broken(*args, **fields):
+        out, result, run = evaluate(*args, **fields)
+        return out, result | {"harness_error": "the GPU fell off"}, run
+
+    monkeypatch.setattr(campaign, "evaluate", broken)
+    report = step(campaign, tmp_path, 1, "run('.harness/bin/project', 'p', 'a plan')")
+    assert "The harness failed. This is not a fault of your change. Try again." in report["end"]
+    assert "must all be correct" not in report["end"]
+    assert [record["verdict"] for record in project_records(campaign)] == ["unfinished"]
+
+
 def test_a_project_step_of_scratch_runs_only_ends_with_a_checkpoint(campaign, tmp_path):
     bench = ("pathlib.Path('scratch').mkdir(exist_ok=True)\npathlib.Path('scratch/b.py').write_text('print(3)')\n")
     first = scripted(campaign, tmp_path, "run('.harness/bin/project', 'kernel', 'benchmark, then write it')\n"
