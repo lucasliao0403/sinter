@@ -114,7 +114,8 @@ class WarmSession:
             self.suspended = False
             if not snapshot.resume(self.process.pid) and snapshot.cuda_state(self.process.pid) is not None:
                 self.stop()  # its GPU state stays in host memory
-                new, restored = True, self.start()  # without a snapshot that comes back
+                self.saved = None  # it starts anew, and its first script makes a new snapshot
+                new, restored = True, self.start()
         start = time.monotonic()
         os.write(self.files[0], (json.dumps(request) + "\n").encode())
         answer, ended = self.answer(start + seconds)

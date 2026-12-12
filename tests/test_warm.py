@@ -155,6 +155,20 @@ def test_a_session_that_ends_starts_again_from_its_snapshot_or_anew(scripts, mon
     assert first["new"] and after["new"] and not after["restored"] and after["stdout"] == "3\n" and len(restored) == 1
 
 
+def test_a_session_whose_gpu_state_does_not_come_back_starts_anew(scripts, monkeypatch):
+    dumped, restored = [], []
+    monkeypatch.setattr(snapshot, "dump", lambda pid, folder: dumped.append(pid) or True)
+    monkeypatch.setattr(snapshot, "restore", lambda folder: restored.append(folder))
+    monkeypatch.setattr(snapshot, "suspend", lambda pid: True)
+    monkeypatch.setattr(snapshot, "resume", lambda pid: False)
+    monkeypatch.setattr(snapshot, "cuda_state", lambda pid: "checkpointed")
+    scripts.run("print(1)\n")
+    scripts.session.set_aside()
+    again = scripts.run("print(2)\n")
+    assert again["new"] and not again["restored"] and again["stdout"] == "2\n"
+    assert restored == [] and len(dumped) == 2  # its snapshot is not restored, and the new session makes one
+
+
 def test_a_restored_process_is_seen_to_end_though_it_is_no_child(tmp_path):
     process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     restored = snapshot.Restored(process.pid)
