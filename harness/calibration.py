@@ -71,8 +71,9 @@ def attempt_code(target: str, attempt: str, folder: Path, store) -> Path:
     return folder
 
 
-def build(target: str, entry: dict, workdir: Path, store, originals: str, workload: str = DEFAULT) -> Path:
-    """The folder of one candidate."""
+def build(target: str, entry: dict, workdir: Path, store, originals: str, workload: str = DEFAULT,
+          option: str = "") -> Path:
+    """The folder of one candidate, for the target with ``option``."""
     folder = workdir / entry["name"]
     if "attempt" in entry:
         return attempt_code(target, entry["attempt"], folder, store)
@@ -86,7 +87,7 @@ def build(target: str, entry: dict, workdir: Path, store, originals: str, worklo
         for case in practice_cases(target, workload):
             output = np.load(io.BytesIO(store.get(original_key(originals, case))))
             given = "|".join(map(str, [case.prompt, case.seed, *case.params.values()]))
-            suffix, data = load_target(target).output_file(output)
+            suffix, data = load_target(target, option).output_file(output)
             (stored / f"{hashlib.sha256(given.encode()).hexdigest()}.{suffix}").write_bytes(data)
     return folder
 
@@ -121,7 +122,7 @@ def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, 
     for index in range(0, len(entries), arms_per_job - 1):
         group = entries[index:index + arms_per_job - 1]
         arms = {"best": str(starting_code(target))} if two_arms else {}
-        arms |= {entry["name"]: str(build(target, entry, workdir, store, job["originals"], workload))
+        arms |= {entry["name"]: str(build(target, entry, workdir, store, job["originals"], workload, option))
                  for entry in group}
         names = [entry["name"] for entry in group]
         jobs.append(job | {"mode": "evaluate", "arms": arms, "out": f"calibration/{target}/{run_id}/{index}",

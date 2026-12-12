@@ -11,7 +11,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   target           the name of the adapter
   gpu              the GPUs that the job asked for, in Modal's form ("B200", "B200:8"), or "cpu", the default. A job on
                    GPUs of another type or count stops at once. A job on GPUs records their host in "host" of the result
-                   (``harness.machine.host``)
+                   (``harness.machine.host``), or None when it cannot be read
   option           the options of the target (``harness.adapter.option_text``); none for the default run
   workload         the workload whose cases run (``harness.workload``); none for the default workload
   arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm. An
@@ -176,18 +176,18 @@ def to_npy(array: np.ndarray) -> bytes:
 
 
 @cache
-def adapter(name: str) -> Target:
-    """The adapter of a target, not loaded: it compares the outputs and makes their files."""
-    return load_target(name)
+def adapter(name: str, option: str = "") -> Target:
+    """The adapter of a target with ``option``, not loaded: it compares the outputs and makes their files."""
+    return load_target(name, option)
 
 
 def difference(job: dict, made: np.ndarray, original: np.ndarray) -> dict[str, float]:
-    return adapter(job["target"]).difference(made, original)
+    return adapter(job["target"], job.get("option", "")).difference(made, original)
 
 
 def output_key(job: dict, arm: str, case: Case, output: np.ndarray) -> tuple[str, bytes]:
     """The store key and the bytes of the file of an output that a person can look at."""
-    suffix, data = adapter(job["target"]).output_file(output)
+    suffix, data = adapter(job["target"], job.get("option", "")).output_file(output)
     return f"{job['out']}/images/{arm}/{case.id}.{suffix}", data
 
 
@@ -270,7 +270,7 @@ def arm_at(name: str, code: str, index: int, job: dict, store, workdir: Path, pa
     placed = place(Path(code), slot / "code", known, latest(home))
     for folder in (slot.parent, slot):
         folder.chmod(0o755)  # the user of the code under test reads its code
-    if os.geteuid() == 0:
+    if machine_root():
         for folder, _, names in os.walk(home):
             for path in [folder, *(os.path.join(folder, name) for name in names)]:
                 os.chown(path, UNPRIVILEGED, UNPRIVILEGED, follow_symlinks=False)
@@ -1040,6 +1040,15 @@ def check_gpu(job: dict) -> None:
         raise RuntimeError(f"The job asked for {job['gpu']} and runs on {found or 'no NVIDIA GPU'}.")
 
 
+def host() -> dict | None:
+    """``machine.host``, or None when it fails: it only describes the machine, and the job goes on without it."""
+    try:
+        return machine.host()
+    except Exception:
+        traceback.print_exc()
+        return None
+
+
 def run_job(job: dict, workdir: Path) -> None:
     lock = machine.data() / "arms.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -1054,22 +1063,26 @@ def run_locked(job: dict, workdir: Path) -> None:
     started = time.time()
     SPENT.clear()
     result = {"job": {key: value for key, value in job.items() if key != "store"}, "started": started}
+    stop = None  # a Ctrl-C or an exit, raised again once the result is written
     try:
         if job.get("gpu", "cpu") != "cpu":
             check_gpu(job)
-            result["host"] = machine.host()
+            result["host"] = host()
         AHEAD.append(read_ahead(job))
         result["arms"] = MODES[job["mode"]](job, store, workdir)
         cases = load_cases(job, store)
         result["cases"] = [{"id": c.id, "group": c.group, "kind": c.kind} | c.params for c in cases]
-    except BaseException:  # a harness failure is recorded too, so that the caller never waits for a missing file
+    except BaseException as error:  # any failure is recorded, so that the caller never waits for a missing file
         result["harness_error"] = traceback.format_exc()
+        stop = None if isinstance(error, Exception) else error
     if machine_root():  # a process that the code under test left behind, also one that left its process group
         end_all(UNPRIVILEGED)
     read_weights()
     result["seconds"] = time.time() - started
     result["harness_seconds"] = dict(SPENT)
     store.put(f"{job['out']}/result.json", json.dumps(result, indent=1).encode())
+    if stop is not None:
+        raise stop
 
 
 def main() -> None:

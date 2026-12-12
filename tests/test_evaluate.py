@@ -75,6 +75,24 @@ def test_a_process_that_the_code_under_test_leaves_behind_ends_with_the_job(stor
     assert of_user(UNPRIVILEGED).get(sleeper, "Z") == "Z" and not running(UNPRIVILEGED)  # init may reap it later
 
 
+def test_a_job_as_root_of_a_user_namespace_gives_no_file_to_the_user_of_the_code_under_test(store, tmp_path,
+                                                                                              monkeypatch):
+    from harness.gpu import arm
+
+    chown = os.chown
+
+    def one_user(path, uid, gid, **kwargs):  # as in a user namespace that maps one user
+        if uid == UNPRIVILEGED:
+            raise OSError(22, "Invalid argument")
+        chown(path, uid, gid, **kwargs)
+
+    for module in (arm, evaluate):
+        monkeypatch.setattr(module, "machine_root", lambda: False)
+    monkeypatch.setattr(os, "chown", one_user)
+    made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(starting_code("fake"))})
+    assert "harness_error" not in made and made["arms"]["candidate"]["status"] == "ok"
+
+
 def test_a_crash_is_a_recorded_result(store, tmp_path):
     broken = edited(tmp_path, "broken", "STEPS = 8", "STEPS = 8\nraise RuntimeError('broken on purpose')")
     made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(broken)})
@@ -82,6 +100,24 @@ def test_a_crash_is_a_recorded_result(store, tmp_path):
     assert candidate["status"] == "crash" and candidate["failed_in"] == "load"
     assert "broken on purpose" in candidate["error"]
     assert b"broken on purpose" in store.get("attempt/logs/candidate.log")
+
+
+def test_a_job_stopped_by_ctrl_c_writes_its_result_and_stops(store, tmp_path, monkeypatch):
+    def interrupted(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(evaluate.MODES, "evaluate", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        result(store, tmp_path)
+    assert "KeyboardInterrupt" in json.loads(store.get("attempt/result.json"))["harness_error"]
+
+
+def test_a_reply_that_is_not_json_is_a_crash_of_its_arm(store, tmp_path):
+    junk = edited(tmp_path, "junk", "STEPS = 8", "STEPS = 8\nimport os, sys\n"
+                  "os.write(int(sys.argv[sys.argv.index('--reply-fd') + 1]), b'not json\\n')")
+    made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(junk)})
+    assert "harness_error" not in made and made["arms"]["candidate"]["status"] == "crash"
+    assert "not JSON" in made["arms"]["candidate"]["error"] and made["arms"]["best"]["status"] == "ok"
 
 
 def test_practice_only_runs_no_hidden_case(store, tmp_path):
@@ -324,3 +360,25 @@ def test_a_job_on_its_gpu_records_the_host_and_a_cpu_job_records_none(store, tmp
     assert "harness_error" not in made
     assert made["host"]["driver"] == "595.45.04" and made["host"]["gpus"][0]["name"] == "NVIDIA H200"
     assert "host" not in json.loads(store.get("originals-run/result.json"))  # the store's originals ran on the CPU
+
+
+def test_a_job_whose_host_cannot_be_read_records_none(store, tmp_path, nvidia_smi, monkeypatch):
+    nvidia_smi("NVIDIA H200")
+    monkeypatch.setattr(evaluate.machine, "host", lambda: evaluate.machine.smi("--unknown"))
+    arms = {"original": str(starting_code("fake"))}
+    run_job(base_job(store, mode="originals", arms=arms, out="on-gpu", gpu="H200", groups=["practice"], repeats=1),
+            tmp_path / "on-gpu")
+    made = json.loads(store.get("on-gpu/result.json"))
+    assert "harness_error" not in made and made["host"] is None and made["arms"]["original"]["status"] == "ok"
+
+
+def test_outputs_are_compared_and_written_by_the_adapter_with_the_jobs_option(monkeypatch):
+    configured = []
+    monkeypatch.setattr(Target, "configure", lambda self, chosen: configured.append(chosen))
+    evaluate.adapter.cache_clear()
+    output = np.zeros((2, 2, 3), dtype=np.uint8)
+    evaluate.difference({"target": "fake", "option": "size=2"}, output, output)
+    evaluate.output_key({"target": "fake", "option": "size=2", "out": "x"}, "best", practice_cases("fake")[0], output)
+    evaluate.difference({"target": "fake"}, output, output)
+    assert configured == [{"size": "2"}]
+    evaluate.adapter.cache_clear()

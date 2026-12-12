@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 
 from harness.adapter import starting_code
-from harness.gpu.arm import HARNESS_ROOT
+from harness.gpu.arm import HARNESS_ROOT, machine_root
 from harness.gpu import snapshot
 from harness.gpu.processes import SCRATCH_USER, of_user, running
 from harness.gpu.warm import WarmSession
 
-ROOT = os.geteuid() == 0
+ROOT = machine_root()
 
 
 class Scripts:
@@ -88,6 +88,13 @@ def test_a_script_past_its_time_and_a_process_that_ends_end_the_session(scripts)
     assert scripts.run("print(1)\n")["new"]
 
 
+def test_a_reply_that_is_not_json_ends_the_session(scripts):
+    replies = scripts.session.folder / "replies"
+    bad = scripts.run(f"open({str(replies)!r}, 'w').write('not json\\n')\nimport time\ntime.sleep(60)\n")
+    assert "not JSON" in bad["ended"] and not bad["timed_out"] and not scripts.session.alive()
+    assert scripts.run("print(1)\n")["new"]
+
+
 @pytest.mark.skipif(not ROOT, reason="only as root does the session run as a user of its own")
 def test_nothing_of_the_session_runs_between_scripts(scripts):
     # A thread and a process of their own that each write the time, every 10 ms.
@@ -153,6 +160,20 @@ def test_a_session_that_ends_starts_again_from_its_snapshot_or_anew(scripts, mon
     scripts.run("import os\nos._exit(1)\n")
     after = scripts.run("print(3)\n")
     assert first["new"] and after["new"] and not after["restored"] and after["stdout"] == "3\n" and len(restored) == 1
+
+
+def test_a_session_whose_gpu_state_does_not_come_back_starts_anew(scripts, monkeypatch):
+    dumped, restored = [], []
+    monkeypatch.setattr(snapshot, "dump", lambda pid, folder: dumped.append(pid) or True)
+    monkeypatch.setattr(snapshot, "restore", lambda folder: restored.append(folder))
+    monkeypatch.setattr(snapshot, "suspend", lambda pid: True)
+    monkeypatch.setattr(snapshot, "resume", lambda pid: False)
+    monkeypatch.setattr(snapshot, "cuda_state", lambda pid: "checkpointed")
+    scripts.run("print(1)\n")
+    scripts.session.set_aside()
+    again = scripts.run("print(2)\n")
+    assert again["new"] and not again["restored"] and again["stdout"] == "2\n"
+    assert restored == [] and len(dumped) == 2  # its snapshot is not restored, and the new session makes one
 
 
 def test_a_restored_process_is_seen_to_end_though_it_is_no_child(tmp_path):

@@ -101,13 +101,17 @@ def copy_of(value: Any) -> Any:
 
 
 def fingerprint(value: Any, host: bool = True) -> str:
-    """A digest of the arrays and tensors in ``value``, found in dicts, lists and tuples and in the state of a torch
-    module: their names, shapes, types and bytes. It is the same on every device. ``host``: with those in host
-    memory."""
+    """A digest of the arrays and tensors in ``value``, found in dicts, lists and tuples, in the attributes of other
+    objects and in the state of a torch module: their names, shapes, types and bytes. It is the same on every
+    device. ``host``: with those in host memory."""
     parts = []
+    seen: dict[int, Any] = {}  # each object walked, kept alive so that its id stays its own
 
     def walk(item, where: str) -> None:
         torch = sys.modules.get("torch")
+        if isinstance(item, ATOMIC) or id(item) in seen:
+            return
+        seen[id(item)] = item
         if isinstance(item, dict):
             for key in sorted(item, key=str):
                 walk(item[key], f"{where}/{key}")
@@ -122,6 +126,8 @@ def fingerprint(value: Any, host: bool = True) -> str:
                 parts.append(f"{where} {item.dtype} {tuple(item.shape)} {tensor_sums(torch, item)}")
         elif torch is not None and isinstance(item, torch.nn.Module):
             walk(dict(item.state_dict()), where)
+        elif hasattr(item, "__dict__"):
+            walk(vars(item), where)
 
     walk(value, "")
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()

@@ -27,9 +27,10 @@ import time
 from pathlib import Path
 
 from harness.gpu import snapshot
-from harness.gpu.arm import isolated, offline
+from harness.gpu.arm import isolated, machine_root, offline
 from harness.gpu.processes import ROUNDS, SCRATCH_USER, alive, end_running, naming, send, stop_all
 
+LATE = "the script reached its time limit"  # why a session ends with a script that runs too long
 FOLDER = re.compile(r"sinter-warm-(?P<harness>\d+)-.+")  # the name of a session's folder in the temporary folder
 
 
@@ -41,7 +42,7 @@ def new_folder() -> Path:
 def end_abandoned() -> None:
     """Ends the sessions whose harness has ended, and removes their folders. A session's processes are those of
     its user (``SCRATCH_USER`` as root) that work in its folder or whose variables name it."""
-    user = SCRATCH_USER if os.geteuid() == 0 else os.getuid()
+    user = SCRATCH_USER if machine_root() else os.getuid()
     for folder in Path(tempfile.gettempdir()).glob("sinter-warm-*"):
         if (match := FOLDER.fullmatch(folder.name)) and not alive(int(match["harness"])):
             for _ in range(ROUNDS):
@@ -59,7 +60,7 @@ class WarmSession:
         them."""
         self.folder, self.interpreter, self.target, self.option, self.env = folder, interpreter, target, option, env
         self.runs = folder / "runs"
-        self.root = os.geteuid() == 0
+        self.root = machine_root()
         self.process: subprocess.Popen | None = None
         self.stopped: set[int] = set()  # the processes of the session, stopped between scripts
         self.files: list[int] = []
@@ -114,12 +115,13 @@ class WarmSession:
             self.suspended = False
             if not snapshot.resume(self.process.pid) and snapshot.cuda_state(self.process.pid) is not None:
                 self.stop()  # its GPU state stays in host memory
-                new, restored = True, self.start()  # without a snapshot that comes back
+                self.saved = None  # it starts anew, and its first script makes a new snapshot
+                new, restored = True, self.start()
         start = time.monotonic()
         os.write(self.files[0], (json.dumps(request) + "\n").encode())
         answer, ended = self.answer(start + seconds)
         done = {"new": new, "restored": restored, "seconds": time.monotonic() - start,
-                "timed_out": answer is None and self.alive(), "dropped": answer["dropped"] if answer else []}
+                "timed_out": ended == LATE and self.alive(), "dropped": answer["dropped"] if answer else []}
         if answer is None:
             self.stop()
             return done | {"exit_code": self.process_code, "ended": ended}
@@ -146,14 +148,17 @@ class WarmSession:
         while b"\n" not in self.pending:
             left = deadline - time.monotonic()
             if left <= 0:
-                return None, "the script reached its time limit"
+                return None, LATE
             ready, _, _ = select.select([self.files[1]], [], [], min(left, 1.0))
             if ready:
                 self.pending += os.read(self.files[1], 65536)
             elif not self.alive():
                 return None, "its process ended"
         line, _, self.pending = self.pending.partition(b"\n")
-        return json.loads(line), None
+        try:
+            return json.loads(line), None
+        except ValueError:
+            return None, f"it sent a reply that is not JSON: {line[:200]!r}"
 
     def signal(self, number: int) -> None:
         """Sends ``number`` to every process of the session."""

@@ -21,8 +21,9 @@ CUDA_BIN = Path("/usr/local/cuda/bin")  # nvcc, cuobjdump and nvdisasm, where th
 
 
 def machine_root() -> bool:
-    """Whether this process is root with every user id of the machine. Root of a user namespace that maps one user,
-    as in a warm session (``offline``), cannot give files to another user."""
+    """Whether this process is root with every user id of the machine, which the code under test then runs as a
+    user of its own and is given its files. Root of a user namespace that maps one user, as in a warm session
+    (``offline``), cannot give files to another user."""
     if os.geteuid() != 0:
         return False
     try:
@@ -93,7 +94,7 @@ def isolated(python: str = sys.executable) -> bool:
 def isolation_warning(python: str = sys.executable) -> str | None:
     """What the code under test, run with ``python``, can reach on this machine beyond what a full machine run as
     root allows, or None. The user of the code under test must be able to run ``python`` (``unreadable``)."""
-    if os.geteuid() != 0:
+    if not machine_root():
         return ("WARNING: the harness does not run as root, so the code under test runs as your user, with the "
                 "network and the files that your user has. Run sinter as root (sudo) to run it as an unprivileged "
                 "user without the network.")
@@ -109,7 +110,7 @@ def unreadable(paths: list[Path], python: str = sys.executable) -> str | None:
     """As root, the first of ``python`` and the existing ``paths`` that the user of the code under test cannot read.
     ``python`` runs the check as that user: the Python that runs the code under test. None when it reads them all,
     or when the harness does not run as root."""
-    if os.geteuid() != 0:
+    if not machine_root():
         return None
     existing = [str(path) for path in paths if Path(path).exists()]
     try:
@@ -180,7 +181,10 @@ class Arm:
                 return self.fail("crash", "the process exited")
             self.pending += chunk
         line, _, self.pending = self.pending.partition(b"\n")
-        answer = json.loads(line)
+        try:
+            answer = json.loads(line)
+        except ValueError:
+            return self.fail("crash", f"a reply that is not JSON: {line[:200]!r}")
         if "error" in answer:
             return self.fail("crash", answer["error"])
         return answer

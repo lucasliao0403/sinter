@@ -6,7 +6,7 @@ import pytest
 
 from harness.adapter import starting_code
 from harness.config import GPU_DOLLARS_PER_SECOND
-from harness.gpu.arm import isolated
+from harness.gpu.arm import isolated, machine_root
 from harness.gpu.processes import SCRATCH_NAME, SCRATCH_USER, running
 from harness.gpu.scratch import FILE_BYTES, LOG_BYTES, run
 from harness.runners import LocalRunner
@@ -67,27 +67,27 @@ MACHINE_UID = ("inside, outside = map(int, open('/proc/self/uid_map').read().spl
                "print(os.getuid() - inside + outside)\n")  # the user of the script on the machine, also offline
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="only a harness that runs as root runs the script as another user")
+@pytest.mark.skipif(not machine_root(), reason="only a harness that runs as root runs the script as another user")
 def test_a_script_cannot_read_the_files_of_the_harness(tmp_path, store):
     hidden = store.root / "hidden.json"
     made = script_run(tmp_path, f"import os\n{MACHINE_UID}open({str(hidden)!r}).read()\n")
     assert made["stdout"] == "65533\n" and "PermissionError" in made["stderr"]
 
 
-@pytest.mark.skipif(not (os.geteuid() == 0 and isolated()), reason="only as root, where the machine allows it")
+@pytest.mark.skipif(not (machine_root() and isolated()), reason="only as root, where the machine allows it")
 def test_a_script_has_no_network(tmp_path):
     made = script_run(tmp_path, "import socket\nsocket.create_connection(('1.1.1.1', 53), timeout=5)\n")
     assert made["exit_code"] == 1 and "OSError" in made["stderr"] and "unreachable" in made["stderr"]
 
 
-@pytest.mark.skipif(not (os.geteuid() == 0 and isolated()), reason="only as root, where the machine allows it")
+@pytest.mark.skipif(not (machine_root() and isolated()), reason="only as root, where the machine allows it")
 def test_a_script_without_the_network_loads_code_in_a_worker(tmp_path):
     made = script_run(tmp_path, "import os\nfrom harness.gpu import bench\n"
                                 "arm = bench.load(worker=True)\nprint(arm.status)\narm.stop()\n")
     assert made["exit_code"] == 0 and made["stdout"] == "ok\n", made["stderr"]
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="only a harness that runs as root runs the script as a user of its own")
+@pytest.mark.skipif(not machine_root(), reason="only a harness that runs as root runs the script as a user of its own")
 def test_a_process_that_leaves_the_scripts_process_group_ends_with_the_script(tmp_path):
     made = script_run(tmp_path, "import os, subprocess, sys\n"
                                 "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], "
@@ -106,7 +106,7 @@ def test_the_local_runner_runs_a_script_and_prices_its_time(tmp_path, monkeypatc
     assert result["stdout"] == "hello\n" and paid.dollars == pytest.approx(2 * paid.seconds) and paid.seconds > 0
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="only a harness that runs as root runs the script as a user of its own")
+@pytest.mark.skipif(not machine_root(), reason="only a harness that runs as root runs the script as a user of its own")
 def test_a_script_whose_user_has_no_account_finds_a_user_name(tmp_path):
     code = shutil.copytree(starting_code("fake"), tmp_path / "code")
     (code / "name.py").write_text("import getpass, os\n"

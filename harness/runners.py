@@ -31,7 +31,7 @@ from harness import machine, practice
 from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
 from harness.gpu import scratch
-from harness.gpu.arm import unreadable, unreadable_message
+from harness.gpu.arm import machine_root, unreadable, unreadable_message
 from harness.gpu.place import latest, sync
 from harness.gpu.processes import SCRATCH_USER
 from harness.gpu.warm import WarmSession, end_abandoned, new_folder
@@ -362,7 +362,7 @@ class LocalRunner:
 
     def own(self, folders: list[Path]) -> None:
         """As root, makes the user of the scripts the owner of ``folders``."""
-        if os.geteuid() == 0:
+        if machine_root():
             for folder in folders:
                 scratch.own(folder, SCRATCH_USER)
 
