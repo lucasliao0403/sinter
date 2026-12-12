@@ -360,3 +360,13 @@ def test_a_job_on_its_gpu_records_the_host_and_a_cpu_job_records_none(store, tmp
     assert "harness_error" not in made
     assert made["host"]["driver"] == "595.45.04" and made["host"]["gpus"][0]["name"] == "NVIDIA H200"
     assert "host" not in json.loads(store.get("originals-run/result.json"))  # the store's originals ran on the CPU
+
+
+def test_a_job_whose_host_cannot_be_read_records_none(store, tmp_path, nvidia_smi, monkeypatch):
+    nvidia_smi("NVIDIA H200")
+    monkeypatch.setattr(evaluate.machine, "host", lambda: evaluate.machine.smi("--unknown"))
+    arms = {"original": str(starting_code("fake"))}
+    run_job(base_job(store, mode="originals", arms=arms, out="on-gpu", gpu="H200", groups=["practice"], repeats=1),
+            tmp_path / "on-gpu")
+    made = json.loads(store.get("on-gpu/result.json"))
+    assert "harness_error" not in made and made["host"] is None and made["arms"]["original"]["status"] == "ok"

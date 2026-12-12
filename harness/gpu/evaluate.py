@@ -11,7 +11,7 @@ A job is a JSON object, and the file holds one job or a list of jobs:
   target           the name of the adapter
   gpu              the GPUs that the job asked for, in Modal's form ("B200", "B200:8"), or "cpu", the default. A job on
                    GPUs of another type or count stops at once. A job on GPUs records their host in "host" of the result
-                   (``harness.machine.host``)
+                   (``harness.machine.host``), or None when it cannot be read
   option           the options of the target (``harness.adapter.option_text``); none for the default run
   workload         the workload whose cases run (``harness.workload``); none for the default workload
   arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm. An
@@ -1040,6 +1040,15 @@ def check_gpu(job: dict) -> None:
         raise RuntimeError(f"The job asked for {job['gpu']} and runs on {found or 'no NVIDIA GPU'}.")
 
 
+def host() -> dict | None:
+    """``machine.host``, or None when it fails: it only describes the machine, and the job goes on without it."""
+    try:
+        return machine.host()
+    except Exception:
+        traceback.print_exc()
+        return None
+
+
 def run_job(job: dict, workdir: Path) -> None:
     lock = machine.data() / "arms.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -1058,7 +1067,7 @@ def run_locked(job: dict, workdir: Path) -> None:
     try:
         if job.get("gpu", "cpu") != "cpu":
             check_gpu(job)
-            result["host"] = machine.host()
+            result["host"] = host()
         AHEAD.append(read_ahead(job))
         result["arms"] = MODES[job["mode"]](job, store, workdir)
         cases = load_cases(job, store)
