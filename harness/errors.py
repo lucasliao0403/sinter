@@ -1,6 +1,10 @@
-"""The error that stops a command of the harness with a message for the user. Host and GPU code both import it."""
+"""The error that stops a command of the harness with a message for the user, and how much of a log or an error a
+message quotes. Host and GPU code both import it."""
 
 import functools
+
+LOG_TAIL = 3000  # the characters of the end of a log that a failure shows
+ERROR_TAIL = 2000  # the characters of the end of an error that a message quotes
 
 
 class HarnessError(Exception):

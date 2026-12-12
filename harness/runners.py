@@ -30,7 +30,7 @@ from pathlib import Path
 from harness import machine, practice
 from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
-from harness.errors import HarnessError
+from harness.errors import ERROR_TAIL, LOG_TAIL, HarnessError
 from harness.gpu import scratch
 from harness.gpu.arm import machine_root, unreadable, unreadable_message
 from harness.gpu.place import latest, sync
@@ -279,7 +279,7 @@ class LocalRunner:
                                    *filled(arguments, str(self.weights or ""), job)],
                                   capture_output=True, text=True, timeout=timeout_s, env=env)
         if done.returncode:
-            raise RuntimeError(done.stderr[-3000:])
+            raise RuntimeError(done.stderr[-LOG_TAIL:])
         return done.stdout
 
     def home(self, campaign: str) -> Path:
@@ -315,8 +315,8 @@ class LocalRunner:
             except (IndexError, ValueError):
                 if timed_out:
                     return {"harness_error": f"the script reached the runner's time limit of {self.timeout_s} s "
-                                             f"and was stopped: {printed[-2000:]}"}
-                return {"harness_error": f"the script runner printed no result: {printed[-2000:]}"}
+                                             f"and was stopped: {printed[-ERROR_TAIL:]}"}
+                return {"harness_error": f"the script runner printed no result: {printed[-ERROR_TAIL:]}"}
 
     def practice(self, request: dict, folder: Path) -> dict:
         """``practice``, a copy in ``folder`` of the stored originals of the practice cases, when there are any."""
@@ -479,7 +479,7 @@ class ModalRunner:
             process = sandbox.exec("python", "/job/script.py", *filled(arguments, "/weights", "/job"))
             printed = process.stdout.read()
             if process.wait():
-                raise RuntimeError(process.stderr.read()[-3000:])
+                raise RuntimeError(process.stderr.read()[-LOG_TAIL:])
             return printed
         finally:
             sandbox.terminate()
@@ -613,7 +613,7 @@ class ModalRunner:
             process = sandbox.exec("bash", "-c", command)
             process.stdout.read()
             if process.wait():
-                raise RuntimeError(f"could not copy the practice originals: {process.stderr.read()[-2000:]}")
+                raise RuntimeError(f"could not copy the practice originals: {process.stderr.read()[-ERROR_TAIL:]}")
         finally:
             sandbox.terminate()
 
@@ -648,5 +648,5 @@ class ModalRunner:
         lines = process.stdout.read().strip().splitlines()
         process.wait()
         if not lines:
-            raise RuntimeError(f"the script runner printed nothing: {process.stderr.read()[-2000:]}")
+            raise RuntimeError(f"the script runner printed nothing: {process.stderr.read()[-ERROR_TAIL:]}")
         return json.loads(lines[-1])

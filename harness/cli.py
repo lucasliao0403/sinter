@@ -19,7 +19,7 @@ from harness.adapter import TARGETS, load_target, names, option_text, starting_c
 from harness.campaign import Campaign, pending_stop, scratch, stop_key
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, ROUNDS, load_env, store_uri
-from harness.errors import entry
+from harness.errors import LOG_TAIL, entry
 from harness.export import code_patches, export_branch
 from harness.gpu.arm import isolation_warning, unreadable, unreadable_message
 from harness.evaluation import alternated, evaluation_job, limits, limits_key, originals_job, read_result
@@ -131,11 +131,11 @@ def originals(args) -> None:
     try:
         result = read_result(run_on.store, out)
     except Exception as error:
-        raise SystemExit(f"the run wrote no result: {error!r}\n{run.log[-3000:]}")
+        raise SystemExit(f"the run wrote no result: {error!r}\n{run.log[-LOG_TAIL:]}")
     report_run(run, result)
     arm = result.get("arms", {}).get("original")
     if not arm or arm["status"] != "ok":
-        raise SystemExit(f"no originals: {arm['error'] if arm else 'the run failed'}\n{run.log[-3000:]}")
+        raise SystemExit(f"no originals: {arm['error'] if arm else 'the run failed'}\n{run.log[-LOG_TAIL:]}")
     seconds = [item["seconds"] for item in arm["runs"]]
     print(f"{len(result['cases'])} originals in {result['job']['originals']} from {arm['device']}")
     report_chains(arm.get("chains", []))
@@ -415,12 +415,12 @@ def profile(args) -> None:
     report_run(run, read_result(run_on.store, out))
     if args.load:
         made = read_profile(run_on.store, out, "load_profile.json")
-        print(load_summary(made) if made else run.log[-3000:])
+        print(load_summary(made) if made else run.log[-LOG_TAIL:])
         print(f"every stack: {out}/load_stacks.txt")
         return
     profiles = read_profiles(open_store(run_on.store), f"{out}/profiles/best")
     if not profiles:
-        print(run.log[-3000:])
+        print(run.log[-LOG_TAIL:])
         return
     print(kinds_table(profiles))
     for kind, made in profiles.items():

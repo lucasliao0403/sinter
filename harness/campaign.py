@@ -26,7 +26,7 @@ from harness import agent, backends, kb, strategy, workspace
 from harness.adapter import load_target
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
-from harness.errors import HarnessError
+from harness.errors import ERROR_TAIL, LOG_TAIL, HarnessError
 from harness.config import (AGENT_EFFORT, AGENT_MODEL, GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, ROUNDS,
                             SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, gpu_type)
 from harness.machine import Turn
@@ -452,7 +452,8 @@ class Campaign:
         if arm["failed_in"] == "hidden":
             return "The candidate failed on a hidden case. No detail is given for hidden cases."
         log = self.store.get(f"{out}/logs/candidate.log")[:arm["public_log_bytes"]].decode(errors="replace")
-        return f"The candidate failed ({arm['status']}) during {arm['failed_in']}:\n{arm['error']}\nLog:\n{log[-3000:]}"
+        return (f"The candidate failed ({arm['status']}) during {arm['failed_in']}:\n{arm['error']}\n"
+                f"Log:\n{log[-LOG_TAIL:]}")
 
     def checks(self) -> dict:
         """The single-step checks of the candidate in a test, for a target with step limits on this GPU type."""
@@ -543,7 +544,7 @@ class Campaign:
             result = read_result(self.runner.store, out)
             if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
                 why = result.get("harness_error") or result["arms"]["best"]["error"]
-                raise RuntimeError(f"its run {out} failed: {str(why)[-2000:]}")
+                raise RuntimeError(f"its run {out} failed: {str(why)[-ERROR_TAIL:]}")
             self.keep_times(times_of(result, self.limits, "best"), job, best, out, commit)
 
     def keep_times(self, times: dict, job: dict, code: Path, source: str, commit: str) -> None:

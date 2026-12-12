@@ -40,7 +40,7 @@ import numpy as np
 from harness import checks, workspace
 from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import DEFAULT, practice_cases
-from harness.errors import HarnessError
+from harness.errors import LOG_TAIL, HarnessError
 from harness.compare import MAX_DIFFERENCE, Limits, StepLimits, within
 from harness.evaluation import base_job, read_result
 from harness.gpu.evaluate import original_key
@@ -139,9 +139,9 @@ def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, 
         try:
             result = read_result(runner.store, job["out"])
         except Exception as error:
-            raise HarnessError(f"job {job['out']} wrote no result: {error!r}\n{ran.log[-3000:]}")
+            raise HarnessError(f"job {job['out']} wrote no result: {error!r}\n{ran.log[-LOG_TAIL:]}")
         if "harness_error" in result:
-            raise HarnessError(result["harness_error"] + ran.log[-3000:])
+            raise HarnessError(result["harness_error"] + ran.log[-LOG_TAIL:])
         results += [(entry, result) for entry in entries if entry["name"] in job["arms"]]
     return with_baseline(results, [read_result(runner.store, job["out"]) for job in jobs[:1]])
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from harness import backends, hosts, strategy
 from harness.campaign import Campaign
 from harness.config import store_uri
-from harness.errors import HarnessError
+from harness.errors import LOG_TAIL, HarnessError
 from harness.evaluation import originals_job
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner
@@ -81,7 +81,7 @@ def wait(campaign_id: str, seconds: float = WAIT_S) -> str:
             hosts.stop(campaign_id)
             return "the sandbox did not end in time and was stopped"
         time.sleep(10)
-    return sandbox.stdout.read()[-3000:]
+    return sandbox.stdout.read()[-LOG_TAIL:]
 
 
 def run(host: str, store_uri: str | None = None, model: str | None = None,
@@ -109,6 +109,6 @@ def run(host: str, store_uri: str | None = None, model: str | None = None,
     ok, reason, session = verdict(open_store(store_uri), current.state["id"], projects)
     lines = [f"{'PASS' if ok else 'FAIL'}: {reason}", f"campaign {current.state['id']} in {store_uri}"]
     if not ok:
-        lines += ["The end of the session's report:", json.dumps(session, indent=1)[-3000:]]
+        lines += ["The end of the session's report:", json.dumps(session, indent=1)[-LOG_TAIL:]]
         lines += ["The end of the sandbox's output:", printed] if printed else []
     return ok, "\n".join(lines)
