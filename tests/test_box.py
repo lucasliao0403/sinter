@@ -13,3 +13,15 @@ def test_a_box_needs_a_public_key(tmp_path, monkeypatch):
     monkeypatch.setattr(box.Path, "home", lambda: tmp_path)
     with pytest.raises(SystemExit, match="public key"):
         box.main([])
+
+
+def test_the_default_gpu_of_a_box_has_a_price(tmp_path, monkeypatch):
+    from harness.config import dollars_per_second
+
+    started = []
+    (tmp_path / "id.pub").write_text("ssh-ed25519 AAAA me")
+    monkeypatch.setattr(box, "start", lambda gpu, hours, key: started.append(gpu))
+    box.main(["--key", str(tmp_path / "id.pub")])
+    assert dollars_per_second(started[0]) > 0
+    with pytest.raises(SystemExit, match="no price for the GPU type A100-80GB"):
+        dollars_per_second("A100-80GB")

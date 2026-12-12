@@ -19,15 +19,16 @@ from harness.workload import DEFAULT, hidden_key
 from harness.store import open_store
 
 
-def main(target: str, draw, table: str, argv: list[str] | None = None, again: bool = False,
+def main(target: str, draw, table, argv: list[str] | None = None, again: bool = False,
          modal: str | None = None, workloads: bool = False) -> None:
     """``draw(groups, avoid=prompts)`` draws a case of each kind in each of ``groups``, with no hidden prompt among
     ``prompts``, those of the practice cases the command keeps; ``choose`` picks such prompts. With ``workloads``,
     ``draw(groups, workload, avoid=prompts)`` draws those of a workload, which the command then takes as
-    ``--workload``. ``table`` is the table of the kinds, for README.md. ``again`` offers the command that draws new
-    hidden cases in place of those in the store. ``modal`` says what ``draw`` runs in the target's Python: ``draw``
-    then also gets ``modal``, true when it runs that in a paid Modal CPU sandbox, with ``--modal``, and false on this
-    machine. The command asks before a paid sandbox, unless given ``--yes``."""
+    ``--workload``. ``table()`` is the table of the kinds, for README.md, and with ``workloads``
+    ``table(workload)``. ``again`` offers the command that draws new hidden cases in place of those in the store.
+    ``modal`` says what ``draw`` runs in the target's Python: ``draw`` then also gets ``modal``, true when it runs that
+    in a paid Modal CPU sandbox, with ``--modal``, and false on this machine. The command asks before a paid sandbox,
+    unless given ``--yes``."""
     parser = argparse.ArgumentParser(prog=f"python -m targets.{target}.make_cases")
     commands = ["table", "again"] if again else ["table"]
     parser.add_argument("command", nargs="?", choices=commands,
@@ -42,10 +43,10 @@ def main(target: str, draw, table: str, argv: list[str] | None = None, again: bo
                                                                  "target's GPU Python on this machine")
         parser.add_argument("--yes", action="store_true", help="start the paid Modal CPU sandbox without asking")
     args = parser.parse_args(argv)
-    if args.command == "table":
-        print(table)
-        return
     workload = getattr(args, "workload", DEFAULT)
+    if args.command == "table":
+        print(table(workload) if workloads else table())
+        return
     key = hidden_key(target, workload)
     load_env()
     on_modal = bool(getattr(args, "modal", False))

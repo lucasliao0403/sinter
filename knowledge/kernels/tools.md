@@ -1,8 +1,12 @@
 # Kernel tools: what each can do
 
 Sources read 2026-11-28: the source of the packages in `targets/flux3_klein/runtime.json`, and scratch runs on an L40S
-and a B200 on 2026-11-28. The image of every evaluation and scratch run has all four tools. None of them downloads
-anything at run time.
+and a B200 on 2026-11-28. The image of every target with kernel tools in its `runtime.json` has all of them. None of
+them downloads anything at run time.
+
+Which GPUs each tool runs on: Triton, CUDA C++, NVRTC, Nsight Compute and `cuobjdump` run on every GPU of the harness.
+The `sm_100` features below (`tcgen05`, tensor memory, 2-CTA MMA) and quack's GEMM run only on a Blackwell
+data-center GPU such as the B200, and FlashAttention 4 only on `sm_90` and `sm_100`. The L40S is `sm_89`.
 
 | Tool | Page | It can | It cannot |
 | --- | --- | --- | --- |

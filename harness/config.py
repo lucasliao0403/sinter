@@ -52,6 +52,9 @@ def gpu_type(gpu: str) -> tuple[str, int]:
 
 def dollars_per_second(gpu: str) -> float:
     name, count = gpu_type(gpu)
+    if name not in GPU_DOLLARS_PER_SECOND:
+        raise SystemExit(f"The harness has no price for the GPU type {name}. It knows "
+                         f"{', '.join(GPU_DOLLARS_PER_SECOND)} (GPU_DOLLARS_PER_SECOND in harness/config.py).")
     return count * GPU_DOLLARS_PER_SECOND[name]
 
 

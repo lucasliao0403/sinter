@@ -53,11 +53,13 @@ def times_key(job: dict, code: Path, source: str) -> str:
 
 
 def alternated(run, job: dict, best: Path, candidate: Path, rounds: int, store_uri: str) -> tuple[dict, list]:
-    """Times ``best`` and ``candidate`` one arm at a time: ``rounds`` rounds of a fresh process of each, the best
+    """Times ``best`` and ``candidate`` one arm at a time: up to ``rounds`` rounds of a fresh process of each, the best
     first in odd rounds and the candidate first in even ones, so that a drift over time mostly cancels. ``run`` runs a
-    list of jobs; each round is one run, on one machine. Only the first round of the candidate runs ``checks`` and
+    list of jobs; each round is one run, on one machine. The rounds stop after one with a harness error or a failed
+    arm, and a round with no result is a harness error. Only the first round of the candidate runs ``checks`` and
     saves images. The result at ``out`` holds the runs of both as the two arms of one job, each round a pair of
-    processes; each round's own result is under ``out/rounds/``. Returns that result and the runs of ``run``."""
+    processes, and ``rounds`` in its job is the count of rounds that ran; each round's own result is under
+    ``out/rounds/``. Returns that result and the runs of ``run``."""
     out, store, runs, parts = job["out"], open_store(store_uri), [], {}
     for index in range(1, rounds + 1):
         order = [("best", best), ("candidate", candidate)][::1 if index % 2 else -1]
@@ -66,18 +68,23 @@ def alternated(run, job: dict, best: Path, candidate: Path, rounds: int, store_u
                 for name, code in order]
         runs.append(run(jobs))
         for (name, _), made in zip(order, jobs):
-            parts[name, index] = read_result(store_uri, made["out"])
-    first = parts["candidate", 1]
-    result = {"job": first["job"] | {"arms": {"best": str(best), "candidate": str(candidate)}, "out": out,
-                                     "rounds": rounds},
-              "cases": first.get("cases", []), "started": parts["best", 1]["started"],
-              "seconds": sum(part["seconds"] for part in parts.values()), "arms": {}}
+            key = f"{made['out']}/result.json"
+            parts[name, index] = json.loads(store.get(key)) if store.exists(key) else \
+                {"harness_error": f"round {index} of the {name} arm left no result at {key}"}
+        if any("harness_error" in parts[name, index] or parts[name, index]["arms"][name]["status"] != "ok"
+               for name, _ in order):
+            break
+    first, ran = parts["candidate", 1], index
+    result = {"job": first.get("job", job) | {"arms": {"best": str(best), "candidate": str(candidate)}, "out": out,
+                                              "rounds": ran},
+              "cases": first.get("cases", []), "started": parts["best", 1].get("started"),
+              "seconds": sum(part.get("seconds", 0.0) for part in parts.values()), "arms": {}}
     errors = [part["harness_error"] for part in parts.values() if "harness_error" in part]
     if errors:
         result["harness_error"] = errors[0]
     else:
         for name in ("best", "candidate"):
-            arms = [parts[name, index]["arms"][name] for index in range(1, rounds + 1)]
+            arms = [parts[name, index]["arms"][name] for index in range(1, ran + 1)]
             failed = next((arm for arm in arms if arm["status"] != "ok"), arms[0])
             result["arms"][name] = arms[0] | {key: failed[key] for key in ("status", "error", "failed_in")} | {
                 "runs": [run | {"process": index} for index, arm in enumerate(arms, 1) for run in arm["runs"]]}
