@@ -112,6 +112,14 @@ def test_a_job_stopped_by_ctrl_c_writes_its_result_and_stops(store, tmp_path, mo
     assert "KeyboardInterrupt" in json.loads(store.get("attempt/result.json"))["harness_error"]
 
 
+def test_a_reply_that_is_not_json_is_a_crash_of_its_arm(store, tmp_path):
+    junk = edited(tmp_path, "junk", "STEPS = 8", "STEPS = 8\nimport os, sys\n"
+                  "os.write(int(sys.argv[sys.argv.index('--reply-fd') + 1]), b'not json\\n')")
+    made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(junk)})
+    assert "harness_error" not in made and made["arms"]["candidate"]["status"] == "crash"
+    assert "not JSON" in made["arms"]["candidate"]["error"] and made["arms"]["best"]["status"] == "ok"
+
+
 def test_practice_only_runs_no_hidden_case(store, tmp_path):
     arms = {"best": str(starting_code("fake")), "candidate": str(starting_code("fake"))}
     made = result(store, tmp_path, arms=arms, groups=["practice"])

@@ -30,6 +30,7 @@ from harness.gpu import snapshot
 from harness.gpu.arm import isolated, machine_root, offline
 from harness.gpu.processes import ROUNDS, SCRATCH_USER, alive, end_running, naming, send, stop_all
 
+LATE = "the script reached its time limit"  # why a session ends with a script that runs too long
 FOLDER = re.compile(r"sinter-warm-(?P<harness>\d+)-.+")  # the name of a session's folder in the temporary folder
 
 
@@ -120,7 +121,7 @@ class WarmSession:
         os.write(self.files[0], (json.dumps(request) + "\n").encode())
         answer, ended = self.answer(start + seconds)
         done = {"new": new, "restored": restored, "seconds": time.monotonic() - start,
-                "timed_out": answer is None and self.alive(), "dropped": answer["dropped"] if answer else []}
+                "timed_out": ended == LATE and self.alive(), "dropped": answer["dropped"] if answer else []}
         if answer is None:
             self.stop()
             return done | {"exit_code": self.process_code, "ended": ended}
@@ -147,14 +148,17 @@ class WarmSession:
         while b"\n" not in self.pending:
             left = deadline - time.monotonic()
             if left <= 0:
-                return None, "the script reached its time limit"
+                return None, LATE
             ready, _, _ = select.select([self.files[1]], [], [], min(left, 1.0))
             if ready:
                 self.pending += os.read(self.files[1], 65536)
             elif not self.alive():
                 return None, "its process ended"
         line, _, self.pending = self.pending.partition(b"\n")
-        return json.loads(line), None
+        try:
+            return json.loads(line), None
+        except ValueError:
+            return None, f"it sent a reply that is not JSON: {line[:200]!r}"
 
     def signal(self, number: int) -> None:
         """Sends ``number`` to every process of the session."""

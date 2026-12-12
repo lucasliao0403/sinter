@@ -181,7 +181,10 @@ class Arm:
                 return self.fail("crash", "the process exited")
             self.pending += chunk
         line, _, self.pending = self.pending.partition(b"\n")
-        answer = json.loads(line)
+        try:
+            answer = json.loads(line)
+        except ValueError:
+            return self.fail("crash", f"a reply that is not JSON: {line[:200]!r}")
         if "error" in answer:
             return self.fail("crash", answer["error"])
         return answer

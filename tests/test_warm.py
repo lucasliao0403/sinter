@@ -88,6 +88,13 @@ def test_a_script_past_its_time_and_a_process_that_ends_end_the_session(scripts)
     assert scripts.run("print(1)\n")["new"]
 
 
+def test_a_reply_that_is_not_json_ends_the_session(scripts):
+    replies = scripts.session.folder / "replies"
+    bad = scripts.run(f"open({str(replies)!r}, 'w').write('not json\\n')\nimport time\ntime.sleep(60)\n")
+    assert "not JSON" in bad["ended"] and not bad["timed_out"] and not scripts.session.alive()
+    assert scripts.run("print(1)\n")["new"]
+
+
 @pytest.mark.skipif(not ROOT, reason="only as root does the session run as a user of its own")
 def test_nothing_of_the_session_runs_between_scripts(scripts):
     # A thread and a process of their own that each write the time, every 10 ms.
