@@ -29,6 +29,12 @@ def test_a_change_that_is_faster_on_average_is_faster():
     assert verdict["slowest_kind"] == "3" and verdict["slowest_change"] == pytest.approx(-0.05)
 
 
+def test_speed_leaves_its_rows_as_they_are():
+    rows = kinds((1.0, 0.9), (1.0, 0.95))
+    made = speed(rows, Rule())
+    assert rows == kinds((1.0, 0.9), (1.0, 0.95)) and made["kinds"][0]["faster"] == pytest.approx(0.1)
+
+
 def test_an_average_below_the_minimum_effect_is_not_faster():
     verdict = speed(kinds((1.0, 0.999), (1.0, 0.999), (1.0, 0.999)), Rule())
     assert not verdict["faster"] and verdict["uncertainty"] == 0 and verdict["needed"] == Rule().min_effect

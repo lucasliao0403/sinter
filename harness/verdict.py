@@ -16,6 +16,7 @@ A decision holds nothing about a single hidden output, so the agent may see all 
 import math
 from dataclasses import dataclass
 from statistics import NormalDist
+from typing import Required, TypedDict
 
 import numpy as np
 
@@ -47,13 +48,65 @@ class Rule:
     extra_seconds: float = 240.0
     reach_chance: float = 0.1
     # A test in one arm compares the candidate's runs with runs of the best timed earlier, in processes of their own,
-    # so a drift of the machine over time no longer moves both alike. The uncertainty of its mean gain gets this
+    # so a drift of the machine between the two timings does not cancel. The uncertainty of its mean gain gets this
     # allowance for a drift of the mean time, in quadrature. One process of the starting code of FLUX 3 Image Klein on
     # an AWS L40S drifted from its first 5 minutes by 0.2 to 0.4% typically, and by up to 0.78%, over 30 minutes.
     drift: float = 0.004
 
 
-def stored(row: dict) -> bool:
+# How a test in one arm timed the best: "one_arm" of its decision (``one_arm``). A test in two arms has none.
+STORED = "stored"  # against the stored times of the best (``stored_times``)
+ALTERNATED = "alternated"  # one arm at a time, in turns (``harness.evaluation.alternated``)
+
+
+class KindRow(TypedDict, total=False):
+    """The runs of one hidden kind, as the verdict counts them. A row is a plain dict, as records store it.
+
+    kind, size                 the kind and the parameters of its cases (``size_of``)
+    best_s, candidate_s        the geometric means of the runs of each arm
+    best_runs, candidate_runs  the seconds of each run, in the order of the runs
+    processes                  the pair of processes of each candidate run; one pair without it
+    best_processes             in one arm, the process of each stored run of the best (``stored``)
+    share                      the share of the kind in the workload (``weights``); 1 without it
+    pair_s, warm_s             what one more timing of the kind costs, and its warm-up (``plan``)
+    """
+
+    kind: Required[str]
+    best_runs: Required[list[float]]
+    candidate_runs: Required[list[float]]
+    size: str
+    best_s: float
+    candidate_s: float
+    processes: list
+    best_processes: list
+    share: float
+    pair_s: float
+    warm_s: float
+
+
+class SpeedRow(KindRow, total=False):
+    """A row of ``speed``: the change of the kind as the verdict counts it ("faster"), and its uncertainty."""
+
+    faster: float
+    uncertainty: float
+
+
+class HiddenRow(KindRow, total=False):
+    """A row of ``hidden_report``, for a person: whether the hidden outputs of the kind are correct ("same"), their
+    largest "worst" difference, and with step limits the rule that passed the last of them ("rule")."""
+
+    same: bool
+    worst: float
+    rule: str | None
+
+
+def geomean(values: list[float], weights: np.ndarray | None = None) -> float:
+    """The geometric mean of ``values``; with ``weights``, which sum to 1, the weighted one."""
+    logs = np.log(values)
+    return float(np.exp(np.mean(logs) if weights is None else np.dot(weights, logs)))
+
+
+def stored(row: KindRow) -> bool:
     """Whether the best's runs of a kind were timed apart from the candidate's, earlier and in processes of their own
     ("best_processes" of the row): a test in one arm. Else each candidate run has a run of the best next to it."""
     return "best_processes" in row
@@ -64,12 +117,12 @@ def grouped(logs: np.ndarray, index: list) -> list[np.ndarray]:
     return [logs[index == process] for process in dict.fromkeys(index.tolist())]
 
 
-def best_parts(row: dict) -> list[np.ndarray]:
+def best_parts(row: KindRow) -> list[np.ndarray]:
     """The logs of the stored runs of the best of one kind, by the process that ran them."""
     return grouped(np.log(np.array(row["best_runs"])), row["best_processes"])
 
 
-def processes(row: dict) -> list[np.ndarray]:
+def processes(row: KindRow) -> list[np.ndarray]:
     """The logs of the time ratios of the runs of one kind, by the pair of processes that ran them ("processes" of the
     row, one number per run; one pair without it): each candidate run against the best run next to it, or in one arm
     against the mean of the stored runs of the best, each of their processes counting the same."""
@@ -81,7 +134,7 @@ def processes(row: dict) -> list[np.ndarray]:
     return grouped(logs, row.get("processes"))
 
 
-def change(row: dict) -> float:
+def change(row: KindRow) -> float:
     """The log of the time ratio of one kind: the mean over its pairs of processes of the mean of their runs. Each pair
     counts the same, however many runs it made: a process can be faster or slower on a kind for as long as it runs."""
     return float(np.mean([logs.mean() for logs in processes(row)]))
@@ -100,37 +153,37 @@ def across(parts: list[np.ndarray]) -> float:
     return float(np.var([logs.mean() for logs in parts], ddof=1) / len(parts))
 
 
-def variance(row: dict) -> float:
+def variance(row: KindRow) -> float:
     """The variance of ``change`` from the spread of the runs inside each pair of processes, and in one arm inside
     each process of the stored runs of the best."""
     return inside(processes(row)) + (inside(best_parts(row)) if stored(row) else 0.0)
 
 
-def between(row: dict) -> float:
+def between(row: KindRow) -> float:
     """The variance of ``change`` from the spread between its pairs of processes, and in one arm between the
     processes of the stored runs of the best; with one of each, ``variance``."""
     return across(processes(row)) + (across(best_parts(row)) if stored(row) else 0.0)
 
 
-def allowance(kinds: list[dict], rule: Rule) -> float:
+def allowance(kinds: list[KindRow], rule: Rule) -> float:
     """The variance that a drift of the machine adds to the mean change when the times of the best are stored."""
     return rule.drift ** 2 if any(stored(row) for row in kinds) else 0.0
 
 
-def weights(kinds: list[dict], left: float = 0.0) -> np.ndarray:
+def weights(kinds: list[KindRow], left: float = 0.0) -> np.ndarray:
     """The weight of each kind in the mean: its "share", or 1 for a row with none, over the sum of the weights with
     ``left``, the weight of the kinds that have not run yet."""
     raw = np.array([float(row.get("share", 1.0)) for row in kinds])
     return raw / (raw.sum() + left)
 
 
-def with_shares(kinds: list[dict], shares: dict[str, float] | None) -> list[dict]:
+def with_shares(kinds: list[KindRow], shares: dict[str, float] | None) -> list[KindRow]:
     """``kinds`` with the "share" of each kind from ``shares``, the shares of the workload of a job; unchanged when it
     has none, so that each kind counts the same."""
     return [row | {"share": shares[row["kind"]]} for row in kinds] if shares else kinds
 
 
-def spread(kinds: list[dict], left: float = 0.0) -> float:
+def spread(kinds: list[KindRow], left: float = 0.0) -> float:
     """The variance of the weighted mean change (see ``weights``): from the runs inside each pair of processes, or
     from the differences between the pairs when they differ more, as they do when a process is faster or slower on a
     kind for as long as it runs. Inside one pair of processes, more runs do not make such a difference smaller."""
@@ -139,12 +192,12 @@ def spread(kinds: list[dict], left: float = 0.0) -> float:
                float(np.dot(squares, [between(row) for row in kinds])))
 
 
-def mean_change(kinds: list[dict], left: float = 0.0) -> float:
+def mean_change(kinds: list[KindRow], left: float = 0.0) -> float:
     """The weighted mean of the log of the time ratio over the kinds."""
     return float(np.dot(weights(kinds, left), [change(row) for row in kinds]))
 
 
-def pool(kinds: list[dict], earlier: list[dict]) -> list[dict]:
+def pool(kinds: list[KindRow], earlier: list[dict]) -> list[KindRow]:
     """``kinds`` with the runs of earlier tests of the same files against the same best added to the kind of the same
     name. Each pair of processes of an earlier test is a pair of its own. ``earlier`` holds "test", the id of each
     earlier test, and "kinds", its own rows. In one arm the earlier tests compared with the same stored runs of the
@@ -164,8 +217,7 @@ def pool(kinds: list[dict], earlier: list[dict]) -> list[dict]:
                 own += [f"{test['test']}/{process}" for process in pairs]
         row |= {"best_runs": best, "candidate_runs": candidate, "processes": own}
         if "best_s" in row:  # the geometric means, as in hidden_report
-            row["best_s"], row["candidate_s"] = (float(np.exp(np.mean(np.log(row[key])))) for key in ("best_runs",
-                                                                                                     "candidate_runs"))
+            row["best_s"], row["candidate_s"] = geomean(row["best_runs"]), geomean(row["candidate_runs"])
         made.append(row)
     return made
 
@@ -178,7 +230,7 @@ def look_z(rule: Rule, look: int) -> float:
     return normal.inv_cdf(1 - normal.cdf(-rule.noise_z) / (look * (look + 1)))
 
 
-def freedom(kinds: list[dict], left: float = 0.0) -> float:
+def freedom(kinds: list[KindRow], left: float = 0.0) -> float:
     """The degrees of freedom of ``spread`` (Welch and Satterthwaite), for kinds whose runs spread alike: the variance
     of the weighted mean is a sum of estimated variances, each from the runs of one pair of processes less one, or
     from the pairs of a kind less one when the spread between the pairs is the larger; in one arm the stored runs of
@@ -226,7 +278,7 @@ def t_quantile(chance: float, free: float) -> float:
     return (low + high) / 2
 
 
-def scale(kinds: list[dict], rule: Rule, look: int) -> float:
+def scale(kinds: list[KindRow], rule: Rule, look: int) -> float:
     """How much more than ``look_z`` the gain must be when the shares of the kinds leave the spread fewer degrees of
     freedom than equal shares would (``freedom``): the quantile of the t distribution at the chance of the look, with
     the degrees of freedom of the shares, over the one with equal shares. With a few runs of each kind, a mean with most
@@ -247,21 +299,21 @@ def needed(variance: float, rule: Rule, look: int = 1, times: float = 1.0) -> tu
     return float(1 - np.exp(-uncertainty)), float(max(rule.min_effect, bar))
 
 
-def pair_seconds(row: dict) -> float:
+def pair_seconds(row: KindRow) -> float:
     """What one more timing of a kind in the arms of the test costs: measured by the test in "pair_s", or the times
     of its outputs."""
     return row.get("pair_s") or float(np.mean(row["candidate_runs"]) + (0.0 if stored(row) else
                                                                         np.mean(row["best_runs"])))
 
 
-def run_spread(row: dict) -> float:
+def run_spread(row: KindRow) -> float:
     """The standard deviation of one run of a kind inside a pair of processes."""
     parts = processes(row)
     free = sum(len(logs) - 1 for logs in parts)
     return float(np.sqrt(sum(np.sum((logs - logs.mean()) ** 2) for logs in parts) / free)) if free else 0.0
 
 
-def plan(kinds: list[dict], seconds: float) -> list[int]:
+def plan(kinds: list[KindRow], seconds: float) -> list[int]:
     """How many times a fresh pair of processes times each kind within ``seconds``, where the runs cut the uncertainty
     of the weighted mean most for their time: in proportion to w_k s_k / sqrt(c_k), with w_k the weight of kind k
     (``weights``), s_k the spread of its runs (``run_spread``) and c_k the cost of one run in both arms
@@ -285,7 +337,7 @@ def plan(kinds: list[dict], seconds: float) -> list[int]:
     return [int(count) for count in runs(low)[0]]
 
 
-def projected(kinds: list[dict], runs: list[int], left: float = 0.0) -> float:
+def projected(kinds: list[KindRow], runs: list[int], left: float = 0.0) -> float:
     """The variance of the weighted mean change from the runs inside the pairs of processes, once a fresh pair has
     timed each kind ``runs`` times."""
     total = 0.0
@@ -298,7 +350,7 @@ def projected(kinds: list[dict], runs: list[int], left: float = 0.0) -> float:
     return total
 
 
-def judge(kinds: list[dict], look: int, seconds: float, rule: Rule, last: int | None = None) -> dict:
+def judge(kinds: list[KindRow], look: int, seconds: float, rule: Rule, last: int | None = None) -> dict:
     """The outcome of the look-th look at the gain: "kept", "out of reach", or "undecided" with "runs", how many times a
     fresh pair of processes is to time each kind within ``seconds`` before the next look. The last look is ``last``,
     look ``rule.looks`` by default."""
@@ -323,7 +375,7 @@ def judge(kinds: list[dict], look: int, seconds: float, rule: Rule, last: int | 
     return made | {"outcome": "undecided", "runs": runs}
 
 
-def plainly_slower(row: dict, rule: Rule) -> bool:
+def plainly_slower(row: KindRow, rule: Rule) -> bool:
     """Whether a kind is slower than the rule allows by more than its noise explains: its change, less noise_z times
     its uncertainty, is still past the limit. One slow run of a noisy kind does not reject a change."""
     return float(1 - np.exp(change(row) - rule.noise_z * np.sqrt(variance(row)))) < -rule.worst_kind
@@ -336,7 +388,7 @@ def first_gains(parts: list[np.ndarray]) -> list[tuple[float, float]]:
             for logs in parts if len(logs) > 1]
 
 
-def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
+def repeat_gain(kinds: list[KindRow], rule: Rule) -> tuple[float, float]:
     """How much more the candidate gains on the later runs of a hidden case than on its first, on average over the
     kinds and their pairs of processes, and the most that noise explains: noise_z times the uncertainty, and at least
     min_effect. A gain that holds only from the second run of a process on comes from an earlier run of the same
@@ -357,20 +409,19 @@ def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
     return float(np.mean(differences)), max(rule.min_effect, rule.noise_z * uncertainty)
 
 
-def speed(kinds: list[dict], rule: Rule, look: int = 1) -> dict:
+def speed(kinds: list[KindRow], rule: Rule, look: int = 1) -> dict:
     """``kinds`` has one row per kind of input: kind, size, best_s, candidate_s, best_runs and candidate_runs, and
     share. In two arms the runs of the best and the candidate are in pairs, in the order in which they ran; in one
     arm (``stored``) the best's runs are stored times, by process in ``best_processes``. Each kind counts by its share
-    (``weights``). ``look`` is the look of the test at its gain that these runs make."""
+    (``weights``). ``look`` is the look of the test at its gain that these runs make. Its "kinds" are new rows
+    (``SpeedRow``)."""
     if not kinds:
         return {"kinds": [], "faster": False, "reasons": ["no timed output"]}
-    for row in kinds:
-        row["faster"] = float(1 - np.exp(change(row)))
-        row["uncertainty"] = float(1 - np.exp(-np.sqrt(variance(row))))
+    kinds = [row | {"faster": float(1 - np.exp(change(row))), "uncertainty": float(1 - np.exp(-np.sqrt(variance(row))))}
+             for row in kinds]
     # The weighted geometric mean of the times, so that a large request counts by its share and not by its time.
     share = weights(kinds)
-    best, candidate = (float(np.exp(np.dot(share, [np.log(row[key]) for row in kinds]))) for key in ("best_s",
-                                                                                                    "candidate_s"))
+    best, candidate = (geomean([row[key] for row in kinds], share) for key in ("best_s", "candidate_s"))
     improvement = float(1 - np.exp(mean_change(kinds)))
     times = scale(kinds, rule, look)
     uncertainty, bar = needed(spread(kinds) + allowance(kinds, rule), rule, look, times)
@@ -405,8 +456,8 @@ def measured(speed: dict) -> str:
 
 def arms(decision: dict) -> str:
     """How the verdict timed the two versions, in a few words."""
-    return {"stored": "one arm, against stored times of the best",
-            "alternated": "one arm at a time, in turns"}.get(decision.get("one_arm"), "two arms")
+    return {STORED: "one arm, against stored times of the best",
+            ALTERNATED: "one arm at a time, in turns"}.get(decision.get("one_arm"), "two arms")
 
 
 def memory(best: list[dict], candidate: list[dict], rule: Rule) -> dict:
@@ -423,7 +474,8 @@ def timed(seconds: list[float]) -> float:
     return float(np.mean(seconds[1:] or seconds))
 
 
-def early_stop(kinds: list[dict], left: float, rule: Rule, seconds: float | None = None, first: int = 1) -> str | None:
+def early_stop(kinds: list[KindRow], left: float, rule: Rule, seconds: float | None = None,
+               first: int = 1) -> str | None:
     """Why a candidate can no longer be faster by the rule, while kinds of weight ``left`` have not run (the sum of
     their shares, or their count when the rows have no share). None while it can.
 
@@ -499,7 +551,7 @@ def stored_times(result: dict) -> dict | None:
     return result.get("job", {}).get("best_times")
 
 
-def with_stored(rows: list[dict], times: dict | None) -> list[dict]:
+def with_stored(rows: list[KindRow], times: dict | None) -> list[KindRow]:
     """``rows`` with the stored runs of the best of their kind from ``times``; unchanged without them."""
     return [row | times["kinds"][row["kind"]] for row in rows] if times else rows
 
@@ -545,7 +597,7 @@ def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> lis
     return list(rows.values())
 
 
-def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[dict]:
+def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[HiddenRow]:
     """One row per kind for a person: whether the hidden output is correct, by which rule, and the times. Not for the
     agent. In one arm the runs of the best are its stored runs."""
     cases = {case["id"]: case for case in result["cases"]}
@@ -568,8 +620,8 @@ def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[
         row["processes"].append(candidate.get("process", 1))
     rows = {kind: row for kind, row in zip(rows, with_stored(list(rows.values()), times))}
     for row in rows.values():  # the geometric means, so that candidate_s / best_s is the mean change of the runs
-        row["best_s"], row["candidate_s"] = (float(np.exp(np.mean(np.log(row[key] or row["candidate_runs"]))))
-                                             for key in ("best_runs", "candidate_runs"))
+        row["best_s"], row["candidate_s"] = geomean(row["best_runs"] or row["candidate_runs"]), geomean(
+            row["candidate_runs"])
     return with_shares(list(rows.values()), result.get("job", {}).get("shares"))
 
 
@@ -579,71 +631,113 @@ def paired(best: list[dict] | None, candidate: list[dict]) -> list[tuple[dict | 
     return list(zip(best, candidate)) if best is not None else [(None, run) for run in candidate]
 
 
+Part = tuple[dict, list[str]]  # fields of a decision and its reasons to reject the candidate
+
+
+def correctness(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
+    """Whether the outputs of the practice cases and of the hidden cases are all correct ("correct"), and with step
+    limits how many cases each rule passed ("rules"), with nothing about a single case."""
+    cases = {case["id"]: case for case in result["cases"]}
+    judged = arm_outcomes(result, limits, arm)
+    by_group = {name: [outcome["rule"] for case, outcome in judged.items() if cases[case]["group"] == name]
+                for name in ("practice", "hidden")}
+    ok = {name: None not in rules for name, rules in by_group.items()}
+    made: dict = {"correct": ok}
+    if limits.steps:
+        made["rules"] = {name: {"A": rules.count("A"), "B": rules.count("B"), "failed": rules.count(None)}
+                         for name, rules in by_group.items()}
+    beyond = ", and its single steps do not pass the checks" if limits.steps else ""
+    return made, [f"an output of a {name} case differs from its original{beyond}" for name, good in ok.items()
+                  if not good]
+
+
+def timing(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
+    """The ``speed`` of the hidden kinds. The runs of earlier tests of the same files against the same best count too,
+    and so do their looks."""
+    kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs",
+                                        "processes", "best_processes", "share") if key in row}
+             for row in hidden_report(result, limits, arm)]
+    job = result.get("job", {})
+    look = job.get("first_look", 1) - 1 + (len(result["arms"][arm].get("looks", [])) or 1)
+    made = speed(pool(kinds, job.get("pooled", [])), rule, look)
+    return {"speed": made}, made["reasons"]
+
+
+def load_warmup(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
+    """The seconds of the load, the warm-up and the practice cases, which must stay within the cap."""
+    cases = {case["id"]: case for case in result["cases"]}
+    candidate = result["arms"][arm]
+    seconds = candidate["load_seconds"] + candidate.get("warmup_seconds", 0.0) \
+        + sum(run["seconds"] for run in candidate["runs"] if cases[run["case"]]["group"] == "practice")
+    ok = seconds <= rule.load_warmup_cap_s
+    return {"load_warmup": {"seconds": seconds, "ok": ok}}, [] if ok else ["load plus warmup is over the cap"]
+
+
+def memory_use(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
+    """The peak GPU memory of the candidate against that of the best (``memory``)."""
+    times = stored_times(result)
+    made = memory([times] if times else result["arms"]["best"]["runs"], result["arms"][arm]["runs"], rule)
+    if made["ok"]:
+        return {"memory": made}, []
+    gib = lambda name: made[name] / 2**30
+    return {"memory": made}, [f"the peak GPU memory is {gib('candidate_bytes'):.1f} GiB, more than "
+                              f"{1 + rule.more_memory:.2f} times the {gib('best_bytes'):.1f} GiB of the best"]
+
+
+def stopped_early(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
+    """A test that stopped early is never kept."""
+    if not (stopped := result["arms"][arm].get("stopped")):
+        return {}, []
+    where = "the quick stage" if stopped["stage"] == "quick" else f"{stopped['kinds']} of {stopped['of']} kinds"
+    return {}, [f"the test stopped after {where}: {stopped['why']}"]
+
+
+def one_arm(result: dict) -> str | None:
+    """How the test of ``result`` timed the best in one arm, ``ALTERNATED`` or ``STORED``; None in two arms."""
+    if result.get("job", {}).get("rounds"):
+        return ALTERNATED
+    return STORED if stored_times(result) else None
+
+
+def candidate_failure(candidate: dict) -> dict:
+    """The reason and the error of a candidate that failed. An error on a hidden case can show the case, so it is
+    left out."""
+    where = candidate["failed_in"]
+    made = {"reasons": [f"the candidate failed ({candidate['status']}) during {where}"]}
+    return made | ({"candidate_error": candidate["error"]} if where != "hidden" else {})
+
+
+def same_cases(best: list[dict], candidate: list[dict]) -> bool:
+    """Whether the runs of the two arms are of the same cases in one order."""
+    return len(best) == len(candidate) and all(b["case"] == c["case"] for b, c in zip(best, candidate))
+
+
 def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candidate") -> dict:
     """The verdict on one arm of the result, against the arm "best", or in one arm against the stored times of the
-    best."""
+    best. The candidate is kept when no part of the decision gives a reason to reject it."""
     if "harness_error" in result:
         return {"verdict": "error", "reasons": ["the harness failed"]}
     times = stored_times(result)
     best, candidate = result["arms"].get("best"), result["arms"][arm]
     if not times and best["status"] != "ok":
         return {"verdict": "error", "reasons": [f"the current best failed: {best['status']}"]}
-    cases = {case["id"]: case for case in result["cases"]}
     decision = {"verdict": "rejected", "reasons": [], "practice": practice_report(result, limits, arm)}
-    if times or result.get("job", {}).get("rounds"):
-        decision["one_arm"] = "alternated" if result["job"].get("rounds") else "stored"
+    if mode := one_arm(result):
+        decision["one_arm"] = mode
     if candidate["status"] != "ok":
-        where = candidate["failed_in"]
-        decision["reasons"].append(f"the candidate failed ({candidate['status']}) during {where}")
-        if where != "hidden":  # an error on a hidden case can show the case
-            decision["candidate_error"] = candidate["error"]
-        return decision
-
-    pairs = paired(None if times else best["runs"], candidate["runs"])  # the arms ran the same cases in one order
-    if not times and (len(best["runs"]) != len(candidate["runs"]) or any(b["case"] != c["case"] for b, c in pairs)):
+        return decision | candidate_failure(candidate)
+    if not times and not same_cases(best["runs"], candidate["runs"]):
         return {"verdict": "error", "reasons": ["the arms did not run the same cases"]}
-    group = lambda run: cases[run["case"]]["group"]
-    judged = arm_outcomes(result, limits, arm)
-    by_group = {name: [outcome["rule"] for case, outcome in judged.items() if cases[case]["group"] == name]
-                for name in ("practice", "hidden")}
-    ok = {name: None not in rules for name, rules in by_group.items()}
-    decision["correct"] = ok
-    if limits.steps:  # how many cases each rule passed, with nothing about a single case
-        decision["rules"] = {name: {"A": rules.count("A"), "B": rules.count("B"), "failed": rules.count(None)}
-                             for name, rules in by_group.items()}
-    for name in ("practice", "hidden"):
-        if not ok[name]:
-            beyond = ", and its single steps do not pass the checks" if limits.steps else ""
-            decision["reasons"].append(f"an output of a {name} case differs from its original{beyond}")
-
-    kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs",
-                                        "processes", "best_processes", "share") if key in row}
-             for row in hidden_report(result, limits, arm)]
-    # The runs of earlier tests of the same files against the same best count too, and so do their looks.
-    job = result.get("job", {})
-    first = job.get("first_look", 1)
-    decision["speed"] = speed(pool(kinds, job.get("pooled", [])), rule,
-                              first - 1 + (len(candidate.get("looks", [])) or 1))
-    decision["reasons"] += decision["speed"]["reasons"]
-    warmup = candidate["load_seconds"] + candidate.get("warmup_seconds", 0.0) \
-        + sum(c["seconds"] for _, c in pairs if group(c) == "practice")
-    decision["load_warmup"] = {"seconds": warmup, "ok": warmup <= rule.load_warmup_cap_s}
-    if not decision["load_warmup"]["ok"]:
-        decision["reasons"].append("load plus warmup is over the cap")
-    decision["memory"] = memory([times] if times else best["runs"], candidate["runs"], rule)
-    if not decision["memory"]["ok"]:
-        gib = lambda name: decision["memory"][name] / 2**30
-        decision["reasons"].append(f"the peak GPU memory is {gib('candidate_bytes'):.1f} GiB, more than "
-                                   f"{1 + rule.more_memory:.2f} times the {gib('best_bytes'):.1f} GiB of the best")
-    if stopped := candidate.get("stopped"):  # a test that stopped early is never kept
-        where = "the quick stage" if stopped["stage"] == "quick" else f"{stopped['kinds']} of {stopped['of']} kinds"
-        decision["reasons"].append(f"the test stopped after {where}: {stopped['why']}")
+    for part in (correctness, timing, load_warmup, memory_use, stopped_early):
+        fields, reasons = part(result, limits, rule, arm)
+        decision |= fields
+        decision["reasons"] += reasons
     if not decision["reasons"]:
         decision["verdict"] = "kept"
     return decision
 
 
-def kind_table(rows: list[dict]) -> str:
+def kind_table(rows: list[SpeedRow] | list[HiddenRow]) -> str:
     """The time of each kind before and after: the geometric means of its runs. With the rows of ``speed`` it shows
     the change of each kind as the verdict counts it, each pair of processes the same, and its uncertainty. With the rows of hidden_report, it shows the output check, and the
     rule that passed it with step limits."""
