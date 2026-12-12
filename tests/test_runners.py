@@ -317,6 +317,9 @@ def test_a_run_stopped_by_the_time_limit_of_its_sandbox_says_so_after_its_log(tm
     runner = modal.runner(str(tmp_path / "store"), runtime={}, timeout_s=30)
     log = runner.run([{"arms": {"best": str(tmp_path / "code")}, "out": "attempts/fake/1"}]).log
     assert log.startswith("loaded\ncase 3\n") and "time limit of 30 s" in log and made[0].ended
+    settings = made[0].settings  # the GPU, the weights read-only and the store's keys
+    assert settings["gpu"] == "L40S" and settings["volumes"]["/weights"].read_only
+    assert settings["secrets"] == [{key: "x" for key in AWS_KEYS}] and settings["env"] == {"WEIGHTS_DIR": "/weights"}
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")
