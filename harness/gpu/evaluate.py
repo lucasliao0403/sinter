@@ -46,8 +46,6 @@ from harness.store import open_store
 from harness.verdict import Rule, judge
 
 
-
-
 def summary(arm: Arm, load: dict | None, runs: list[dict], failed_in: str | None, public_log_bytes: int,
             warmup_seconds: float = 0.0) -> dict:
     """``warmup_seconds`` is the time of the short warm-ups. A practice output that warms a kind is in ``runs``."""
