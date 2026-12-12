@@ -12,6 +12,7 @@ import base64
 import json
 import shutil
 import statistics
+import subprocess
 import tempfile
 import threading
 import time
@@ -134,6 +135,18 @@ def timings_text(speed: dict, looks: list[dict], rule: Rule, passes: int, one_ar
                    f"kept nor out of reach, it loads {fresh}, times the kinds there, most those whose timings spread "
                    f"most for the time of one run, for at most {rule.extra_seconds:.0f} s with the load, and looks "
                    f"again: {rule.looks} looks at most.")
+
+
+def run_failures() -> tuple[type[Exception], ...]:
+    """The failures of a GPU run or of the store that another try can cure: of a process, the file system, git, Modal
+    and S3, and a run that failed or wrote a broken result. A HarnessError, which needs the user, and a bug, such as a
+    KeyError, are not among them."""
+    import modal
+    from boto3.exceptions import Boto3Error
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    return (OSError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError, modal.exception.Error,
+            Boto3Error, BotoCoreError, ClientError)
 
 
 def harness_failed(result: dict) -> bool:
@@ -508,7 +521,7 @@ class Campaign:
         try:
             self.measure_best()
             return None
-        except Exception as error:
+        except run_failures() as error:
             print(f"could not time the best: {error!r}", flush=True)
             return (f"The harness could not time the current best, which a test compares with: {error}. This is not a "
                     "fault of your change. Try again.")

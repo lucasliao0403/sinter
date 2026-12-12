@@ -1068,3 +1068,12 @@ def test_a_test_in_one_arm_that_cannot_time_the_best_says_so_and_runs_nothing(ca
     assert report["tested"].startswith("The harness could not time the current best, which a test compares with: "
                                        "no GPU left.") and campaign.tests == 0
     assert campaign.state["best"] == campaign.state["base"]
+
+
+def test_a_bug_in_the_timing_of_the_best_is_raised_and_not_taken_for_a_failed_run(campaign, monkeypatch):
+    def broken():
+        raise KeyError("arms")
+
+    monkeypatch.setattr(campaign, "measure_best", broken)
+    with pytest.raises(KeyError):
+        campaign.timed_best()
