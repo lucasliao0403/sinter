@@ -1,5 +1,7 @@
 import sys
 
+from conftest import ends
+
 from harness import smoke, strategy
 
 KEEP = '''
@@ -7,7 +9,7 @@ import json, pathlib, subprocess
 source = pathlib.Path("fakemodel.py")
 source.write_text(source.read_text().replace({old!r}, {new!r}))
 subprocess.run([".harness/bin/test", "1", "compute each row once"], capture_output=True)
-print(json.dumps({{"is_error": False, "total_cost_usd": 0.0, "result": "done"}}))
+print(json.dumps({{"type": "result", "is_error": False, "total_cost_usd": 0.0, "result": "done"}}))
 '''
 
 DIRECTIONS = "\n\n".join(f"## {n}. a direction\n" + "\n".join(f"{field}: something" for field in strategy.FIELDS)
@@ -23,7 +25,7 @@ else:
     source = pathlib.Path("fakemodel.py")
     source.write_text(source.read_text().replace({old!r}, {new!r}))
     subprocess.run([".harness/bin/checkpoint", "1", "compute each row once"], capture_output=True)
-print(json.dumps({{"is_error": False, "total_cost_usd": 0.0, "result": "done"}}))
+print(json.dumps({{"type": "result", "is_error": False, "total_cost_usd": 0.0, "result": "done"}}))
 '''
 
 
@@ -38,13 +40,13 @@ def test_a_session_that_records_a_verdict_passes(tmp_path):
 
 def test_a_session_with_an_error_fails(tmp_path, monkeypatch):
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
-    failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"every command was denied\"}')"]
+    failed = ends(is_error=True, result="every command was denied")
     ok, text = smoke.run("laptop", str(tmp_path / "store"), arguments=failed)
     assert not ok and text.startswith("FAIL: the session ended with an error") and "every command was denied" in text
 
 
 def test_a_session_with_no_test_fails(tmp_path):
-    ok, text = smoke.run("laptop", str(tmp_path / "store"), arguments=[sys.executable, "-c", "print('{}')"])
+    ok, text = smoke.run("laptop", str(tmp_path / "store"), arguments=ends())
     assert not ok and text.startswith("FAIL: the session has no recorded verdict")
 
 

@@ -6,7 +6,8 @@
       None is the backend's default in AGENT_MODEL and AGENT_EFFORT. ``arguments`` replaces the command line, for
       tests.
   finish(log) -> list[dict]
-      Writes the results of the session's transcript to ``log``, and returns them, oldest first.
+      Writes the results of the session's transcript to ``log``, and returns them, oldest first: one per run of the
+      session that gave one, or one error result when none did.
   outcome_of(text) -> dict
       The last result in the text of a log.
 
