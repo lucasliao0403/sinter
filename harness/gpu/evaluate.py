@@ -5,73 +5,7 @@ rule says that the candidate cannot be kept. Nothing here is specific to one clo
 
   python -m harness.gpu.evaluate jobs.json
 
-A job is a JSON object, and the file holds one job or a list of jobs:
-
-  mode             "originals", "evaluate", "profile" or "load"
-  target           the name of the adapter
-  gpu              the GPUs that the job asked for, in Modal's form ("B200", "B200:8"), or "cpu", the default. A job on
-                   GPUs of another type or count stops at once. A job on GPUs records their host in "host" of the result
-                   (``harness.machine.host``), or None when it cannot be read
-  option           the options of the target (``harness.adapter.option_text``); none for the default run
-  workload         the workload whose cases run (``harness.workload``); none for the default workload
-  arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm. An
-                   "evaluate" job may have one arm too: it times that arm alone
-  groups           the case groups to run: "practice", "hidden" or both
-  kinds            the kinds of input to run; the default is every kind
-  practice_repeats how many times in a row each practice case runs (evaluate); the first run warms its shape
-  hidden_cases     the store key of the hidden cases
-  originals        the store prefix of the original outputs
-  out              the store prefix of this job's outputs
-  save_images      the arms whose outputs are kept as files for a person, as the adapter makes them (evaluate)
-  short_warmup     the arms that warm a kind with the adapter's ``warm`` in place of its practice output (evaluate);
-                   such an arm has no practice run, so its practice outputs are not compared
-  stop             {"limits": ..., "rule": ...}, the allowed difference and the verdict rule (evaluate). With it the
-                   cases run kind by kind, the smallest case first: a short warm-up, then the hidden case. The job
-                   ends after the kind at which the arm "candidate" can no longer be kept against the arm "best", or
-                   in one arm against ``best_times``.
-                   After the last kind it looks at the gain (``harness.verdict.judge``), and while the gain is
-                   undecided, a fresh pair of processes times the kinds again before the next look. The looks go to
-                   "looks" of the arm "candidate", and the runs of the second pair of processes have "process": 2.
-  quick            the kinds of the quick stage of a job with ``stop``. Their practice cases run first, each
-                   ``practice_repeats`` times, as whole outputs that are compared. The job ends there if an output
-                   differs. Then every kind runs, these kinds first and with no further warm-up.
-  profile          a kind (evaluate). After the last whole practice output and before any hidden case, each arm
-                   makes one more output of the practice case of this kind, under the profiler. That output is not
-                   timed and not compared. The profiles go to the store as ``profiles/<arm>.json``.
-  repeats          how many times each case runs (originals). For a target with single steps, an originals run
-                   also chains the single steps of each case once, stores the state before each step and the final
-                   state, and compares the decode of the final state with the original output.
-  passes           how many times each hidden case runs (evaluate). Its runs follow each other. The arm that goes
-                   first alternates from one run to the next, and between the first runs of the cases, so that a drift
-                   over time moves both arms alike: the first output after a warm-up can be faster than the next.
-  load_timeout_s, generate_timeout_s
-  release_memory   true to return cached GPU memory after each output, for a GPU that is too small for two arms
-  caches           {arm name: {"read": [store keys], "write": store key}}: the compile caches of the arms
-  campaign         the id of the campaign that started the job, if any; it is only kept in the result
-  pooled           the earlier tests of the same files against the same best, whose runs the looks of a job with
-                   ``stop`` pool with its own (``harness.verdict.pool``): [{"test": id, "kinds": rows}]
-  first_look       the number of the first look of the job: one more than the last look of the pooled tests
-  best_times       the stored times of the best (``harness.verdict.times_of``), for a job with ``stop`` and the one
-                   arm "candidate": its stop rule and its looks compare the candidate's runs with these
-  checks           {"arms": [...], "steps": "all", "loop_cases": 3, "limits": ...}: measures the single steps of these
-                   arms (evaluate), against the states that the originals run stored. "all" checks every step or
-                   every case, and a number checks that many, chosen at random. With "limits", the limits of
-                   ``harness.compare``, only a case with an output outside the tight limits is checked; without,
-                   every case is. A checked case gets:
-                   - the step check: ``steps`` steps of the case, each from the original's stored state, each
-                     compared with the original's next state (see ``step_error``);
-                   - the decode check: the decode of the original's final state, compared with the original output;
-                   - the loop check, on ``loop_cases`` cases drawn after the last output among the checked cases that
-                     rule B can still pass: the arm's own output compared with the decode of the chain of its own single
-                     steps from the original's first state.
-                   The step and decode checks of a case run after the last timed outputs of both arms when the stop rule
-                   needs them, which is when the output is outside the limits of ``stop``, and after the last output
-                   otherwise. A random seed, new in each job, picks the steps and the cases, so the code under test
-                   cannot know them.
-                   The numbers go to ``checks`` of the arm in the result; a check that ran after the first hidden case
-                   is marked "late". A step that raises an error leaves the arm running. A crash or a timeout in a
-                   check ends the worker but fails no output: the check records the error, a job with ``stop`` stops,
-                   and the arm's later checks do not run.
+The file holds one job (``harness.gpu.job``) or a list of jobs.
 
 While the arms start, the job reads the target's weight files once, in parallel parts, so that the loads find them
 in memory. Nothing is timed before that read ends.
@@ -103,98 +37,33 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
-from functools import cache
 from pathlib import Path
 
 import numpy as np
 
 from harness import keys, machine, runtime
-from harness.adapter import Target, load_target
+from harness.adapter import load_target
 from harness.config import gpu_type
 from harness.errors import HarnessError, entry
-from harness.workload import DEFAULT, cases_folder, practice_cases
-from harness.cases import Case, loads
+from harness.workload import practice_cases
+from harness.cases import Case
 from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm, machine_root
+from harness.gpu.job import (CHECKS, DEFAULTS, SPENT, THREADS, difference, load_cases, output_key, spent, to_npy,
+                              workload)
 from harness.gpu.place import latest, place, set_times
 from harness.gpu.processes import end_all
 from harness.store import open_store
 from harness.checks import rule_b
 from harness.verdict import Rule, early_stop, judge, outcomes, paired, pool, with_shares, with_stored
 
-DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
-            "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
-            "load_timeout_s": 600,
-            "generate_timeout_s": 300, "release_memory": False, "caches": {}, "checks": None, "pooled": [],
-            "first_look": 1, "best_times": None}
-# Every step is checked: the steps differ in how far a change of rounding moves them, and a test must not
-# depend on which steps it draws.
-CHECKS = {"arms": ["candidate"], "steps": "all", "loop_cases": 3}
 # Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
 # .nv is left out: it is about 200 MB, and a load is not faster with it.
 CACHE_FOLDERS = (".triton", ".cache")
 CACHE_LIMIT = 256 * 2**20  # a larger cache is not stored
 
-
-SPENT = defaultdict(float)  # the wall time of each part of the job that runs now; result.json holds it
-THREADS = 8  # for reads and writes of the store
 STATE_BYTES = 2 * 2**30  # the stored states that the single-step checks hold in memory at most
 READERS, PART = 16, 1 << 30  # the threads that read the weights ahead, and the bytes of one part of a file
-
-
-@contextmanager
-def spent(part: str):
-    start = time.time()
-    try:
-        yield
-    finally:
-        SPENT[part] += time.time() - start
-
-
-def to_npy(array: np.ndarray) -> bytes:
-    buffer = io.BytesIO()
-    np.save(buffer, array)
-    return buffer.getvalue()
-
-
-@cache
-def adapter(name: str, option: str = "") -> Target:
-    """The adapter of a target with ``option``, not loaded: it compares the outputs and makes their files."""
-    return load_target(name, option)
-
-
-def difference(job: dict, made: np.ndarray, original: np.ndarray) -> dict[str, float]:
-    return adapter(job["target"], job.get("option", "")).difference(made, original)
-
-
-def output_key(job: dict, arm: str, case: Case, output: np.ndarray) -> tuple[str, bytes]:
-    """The store key and the bytes of the file of an output that a person can look at."""
-    suffix, data = adapter(job["target"], job.get("option", "")).output_file(output)
-    return f"{job['out']}/images/{arm}/{case.id}.{suffix}", data
-
-
-def hidden_cases(job: dict, store) -> list[Case]:
-    """The hidden cases come from the store. A target whose hidden cases are no secret, such as a fake one, keeps
-    them in git next to the practice cases of the workload, which serves when the store has none."""
-    public = cases_folder(job["target"], workload(job)) / "hidden.json"
-    if not store.exists(job["hidden_cases"]) and public.is_file():
-        return loads(public.read_text())
-    return loads(store.get(job["hidden_cases"]).decode())
-
-
-def workload(job: dict) -> str:
-    return job.get("workload", DEFAULT)
-
-
-def load_cases(job: dict, store) -> list[Case]:
-    cases = practice_cases(job["target"], workload(job)) if "practice" in job["groups"] else []
-    if "hidden" in job["groups"]:
-        cases += hidden_cases(job, store)
-    if job["kinds"] is not None:
-        cases = [case for case in cases if case.kind in job["kinds"]]
-    # The practice case of a kind runs before its hidden case, so the hidden case does not pay for the first use
-    # of the shape.
-    return sorted(cases, key=lambda case: case.group != "practice")
 
 
 def weight_files(job: dict) -> list[Path]:

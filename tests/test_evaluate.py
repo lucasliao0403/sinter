@@ -11,6 +11,7 @@ from harness.workload import practice_cases
 from harness.compare import Limits
 from harness import verdict
 from harness.gpu import evaluate
+from harness.gpu import job as gpu_job
 from harness.gpu.arm import UNPRIVILEGED
 from harness.gpu.evaluate import run_job
 from harness.gpu.processes import of_user, running
@@ -302,9 +303,9 @@ def test_the_looks_of_a_job_pool_the_runs_of_earlier_tests_and_go_on_from_their_
 def test_a_fake_target_takes_its_hidden_cases_from_the_repository_and_a_real_one_only_from_the_store(tmp_path):
     empty = LocalStore(tmp_path / "empty")
     job = {"target": "fake", "groups": ["hidden"], "kinds": None, "hidden_cases": "targets/fake/kinds/hidden.json"}
-    assert [case.id for case in evaluate.load_cases(job, empty)] == ["hid1", "hid2", "hid3"]
+    assert [case.id for case in gpu_job.load_cases(job, empty)] == ["hid1", "hid2", "hid3"]
     with pytest.raises(FileNotFoundError):
-        evaluate.load_cases(job | {"target": "flux3_klein"}, empty)
+        gpu_job.load_cases(job | {"target": "flux3_klein"}, empty)
 
 
 def test_the_looks_and_the_verdict_weigh_each_kind_by_the_share_of_the_job(store, tmp_path):
@@ -375,10 +376,10 @@ def test_a_job_whose_host_cannot_be_read_records_none(store, tmp_path, nvidia_sm
 def test_outputs_are_compared_and_written_by_the_adapter_with_the_jobs_option(monkeypatch):
     configured = []
     monkeypatch.setattr(Target, "configure", lambda self, chosen: configured.append(chosen))
-    evaluate.adapter.cache_clear()
+    gpu_job.adapter.cache_clear()
     output = np.zeros((2, 2, 3), dtype=np.uint8)
-    evaluate.difference({"target": "fake", "option": "size=2"}, output, output)
-    evaluate.output_key({"target": "fake", "option": "size=2", "out": "x"}, "best", practice_cases("fake")[0], output)
-    evaluate.difference({"target": "fake"}, output, output)
+    gpu_job.difference({"target": "fake", "option": "size=2"}, output, output)
+    gpu_job.output_key({"target": "fake", "option": "size=2", "out": "x"}, "best", practice_cases("fake")[0], output)
+    gpu_job.difference({"target": "fake"}, output, output)
     assert configured == [{"size": "2"}]
-    evaluate.adapter.cache_clear()
+    gpu_job.adapter.cache_clear()

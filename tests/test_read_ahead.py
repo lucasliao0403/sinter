@@ -1,4 +1,5 @@
 from harness.gpu import evaluate
+from harness.gpu import job as gpu_job
 from harness.gpu.evaluate import read_ahead, read_part, read_weights, weight_files
 
 
@@ -29,7 +30,7 @@ def test_the_parts_of_a_file_read_it_whole_and_the_job_waits_for_them(tmp_path, 
     monkeypatch.setattr(evaluate, "PART", 3000)
     evaluate.AHEAD.append(read_ahead({}))
     read_weights()
-    assert evaluate.AHEAD == [] and "read_ahead" in evaluate.SPENT
+    assert evaluate.AHEAD == [] and "read_ahead" in gpu_job.SPENT
 
 
 def test_the_first_load_of_a_script_reads_the_weights_ahead(monkeypatch, tmp_path):

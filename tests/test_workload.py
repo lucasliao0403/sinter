@@ -10,7 +10,7 @@ from harness.adapter import TARGETS
 from harness.cases import Case, dumps
 from harness.errors import HarnessError
 from harness.evaluation import base_job
-from harness.gpu import evaluate
+from harness.gpu.job import load_cases
 from harness.store import LocalStore
 
 KINDS = [{"kind": "a", "share": 3, "width": 64, "height": 64, "batch": 2},
@@ -57,7 +57,7 @@ def test_a_workload_file_gives_its_kinds_their_shares_and_its_cases_are_apart(ta
     assert job["shares"] == {"a": 0.75, "b": 0.25}  # a job holds the shares when they differ
     assert "workload" not in base_job("fake", "cpu") and "shares" not in base_job("fake", "cpu")
     empty = LocalStore(tmp_path / "empty")
-    found = evaluate.load_cases(job | {"kinds": None, "groups": ["practice", "hidden"]}, empty)
+    found = load_cases(job | {"kinds": None, "groups": ["practice", "hidden"]}, empty)
     assert [c.id for c in found] == ["pa", "pb", "ha", "hb"]
 
 

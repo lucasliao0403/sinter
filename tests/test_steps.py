@@ -15,7 +15,8 @@ from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import practice_cases
 from harness.compare import Limits, StepLimits, within
 from harness.gpu import evaluate as gpu_evaluate
-from harness.gpu.evaluate import DEFAULTS, Stored, evaluate, run_job
+from harness.gpu.evaluate import Stored, evaluate, run_job
+from harness.gpu.job import DEFAULTS
 from harness import keys
 from harness.gpu.worker import handle
 from harness.store import LocalStore
