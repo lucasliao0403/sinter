@@ -43,6 +43,10 @@ def test_attempts_can_be_listed_and_queried(tmp_path):
     assert kb.attempts(store, "fake", "select count(*) as n from attempts where verdict = 'kept'") == "n\n1"
     assert kb.attempts(store, "fake", "select id, rule_b_cases from attempts") == "id\trule_b_cases\na1\t3\na2\tNone"
     assert "The query failed" in kb.attempts(store, "fake", "select nothing from attempts")
+    for query in ("select * from read_text('/proc/self/environ')", f"copy attempts to '{tmp_path / 'out.csv'}'",
+                  "set enable_external_access = true"):
+        assert kb.attempts(store, "fake", query).startswith("The query failed")
+    assert not (tmp_path / "out.csv").exists()
     assert kb.diff(store, "fake", "a1") == "+compile\n" and "No attempt" in kb.diff(store, "fake", "../x")
 
 

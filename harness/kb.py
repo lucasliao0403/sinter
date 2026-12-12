@@ -13,7 +13,6 @@
 
 import json
 import re
-import tempfile
 from pathlib import Path
 
 from harness import records, strategy as strategies
@@ -87,22 +86,22 @@ def row(record: dict) -> dict:
 
 
 def attempts(store, target: str, sql: str | None = None) -> str:
+    """The agent's query runs with no access to files and with the settings locked."""
     import duckdb
 
     rows = [row(record) for record in records.attempts(store, target)]
     if not rows:
         return "No attempts yet."
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
-        json.dump(rows, file)
-        file.flush()
-        connection = duckdb.connect()
-        connection.execute(f"create table attempts as select * from read_json_auto('{file.name}')")
-        try:
-            result = connection.execute(sql or LISTING)
-        except duckdb.Error as error:
-            return f"The query failed: {error}\nColumns: {', '.join(COLUMNS)}"
-        names = [item[0] for item in result.description]
-        return "\n".join(["\t".join(names)] + ["\t".join(str(value) for value in line) for line in result.fetchall()])
+    connection = duckdb.connect()
+    connection.execute("create table attempts as select unnest($rows, recursive := true)", {"rows": rows})
+    connection.execute("set enable_external_access = false")
+    connection.execute("set lock_configuration = true")
+    try:
+        result = connection.execute(sql or LISTING)
+    except duckdb.Error as error:
+        return f"The query failed: {error}\nColumns: {', '.join(COLUMNS)}"
+    names = [item[0] for item in result.description]
+    return "\n".join(["\t".join(names)] + ["\t".join(str(value) for value in line) for line in result.fetchall()])
 
 
 def diff(store, target: str, attempt: str) -> str:
