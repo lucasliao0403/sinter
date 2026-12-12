@@ -454,14 +454,6 @@ class Campaign:
         return ("# The last handoff\n\nThe note that the last session left for you. Read it before you choose what to "
                 f"do, and do not check again what it says did not work.{older}\n\n" + handoff_text(kept[-1]))
 
-    def handoff_answer(self, arguments: list[str]) -> str:
-        """``kb handoffs [<session>]``: every handoff, newest first, or the one of a session."""
-        kept = self.state.get("handoffs", [])
-        if arguments:
-            found = [entry for entry in kept if [str(entry["session"])] == arguments]
-            return handoff_text(found[0]) if found else f"No handoff of session {' '.join(arguments)}."
-        return "\n\n".join(map(handoff_text, reversed(kept))) or "No handoff yet."
-
     def plan(self) -> str:
         """The section of the briefing on the current list of directions, with what happened to each since."""
         lists = self.state.get("strategies", [])
@@ -985,10 +977,9 @@ class Campaign:
                 return self.run_script(request["arguments"])
             case "profile":
                 return self.profile_text() or "No profile yet.", 0
-            case "kb" if request["arguments"][:1] == ["handoffs"]:
-                return self.handoff_answer(request["arguments"][1:]), 0
             case "kb":
-                return kb.answer(request["arguments"], self.store, self.state["target"], self.state["id"]), 0
+                return kb.answer(request["arguments"], self.store, self.state["target"], self.state["id"],
+                                 self.state.get("handoffs", [])), 0
             case "direction":
                 return self.choose_direction(request["arguments"])
             case "handoff":
