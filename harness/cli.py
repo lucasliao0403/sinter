@@ -12,6 +12,7 @@ import time
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 from harness import calibration, cleanup, hosts, install, keys, machine, report, runtime, smoke
 from harness.adapter import load_target, names, option_text, starting_code
@@ -439,14 +440,10 @@ def export(args) -> None:
     print(evidence(current.state, current.store))
 
 
-@entry
-def main(argv: list[str] | None = None) -> None:
-    load_env()
-    parser = argparse.ArgumentParser(prog="sinter", description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    # The flags that several commands share: each command takes those it reads, and the others keep their default.
-    shared = {
+def shared_flags() -> dict:
+    """The flags that several commands share, by their name in the parsed arguments: each command takes those it
+    reads, and the others keep their default."""
+    return {
         "target": (["--target"], {"choices": names(), "help": "the model; a command that names a campaign reads it "
                                                               "from the campaign"}),
         "gpu": (["--gpu"], {"help": "with --modal, the Modal GPU type, with a count for several, such as B200:8; the "
@@ -476,23 +473,16 @@ def main(argv: list[str] | None = None) -> None:
             "help": "load the best and the candidate side by side and time them in turns; the default loads one "
                     "version at a time, for a GPU that is too small for two. A campaign keeps it"}),
     }
-    run = ("target", "gpu", "modal", "store", "option", "workload", "kinds", "groups", "release_memory", "yes")
 
-    def command(name, function, text, flags, target=True):
-        sub = commands.add_parser(name, help=text, description=text)
-        sub.set_defaults(function=function, **{dest: None for dest in shared if dest not in flags})
-        for dest in flags:
-            flag_names, settings = shared[dest]
-            sub.add_argument(*flag_names, **settings, **({"required": target} if dest == "target" else {}))
-        return sub
 
-    command("setup", setup, "install the GPU Python of the target on this machine, from its runtime.json, and "
-                            "download its weights", ("target", "option"))
-    command("weights", weights, "download the weights of the target to this machine, or with --modal to the Modal "
-                                "volume", ("target", "option", "modal", "yes"))
-    command("originals", originals, "make the original outputs", run).add_argument("--repeats", type=int, default=2)
-    sub = command("calibrate", calibrate, "run the calibration candidates and print the allowed difference and the "
-                                          "step limits", run + ("two_arms",))
+RUN = ("target", "gpu", "modal", "store", "option", "workload", "kinds", "groups", "release_memory", "yes")
+
+
+def originals_flags(sub) -> None:
+    sub.add_argument("--repeats", type=int, default=2)
+
+
+def calibrate_flags(sub) -> None:
     sub.add_argument("--arms-per-job", type=int, default=2, help="with --two-arms: the current best plus this many "
                                                                  "candidates, less one")
     sub.add_argument("--only", help="candidate names, separated by commas")
@@ -503,15 +493,19 @@ def main(argv: list[str] | None = None) -> None:
                                                           "step limits when rule B separates the candidates")
     sub.add_argument("--write-steps", action="store_true", help="write only the step limits, derived against the "
                                                                 "tight limits that limits.json holds, and keep those")
-    sub = command("profile", profile, "profile the starting code, or the folder given with --candidate", run)
+
+
+def profile_flags(sub) -> None:
     sub.add_argument("--candidate", type=folder, help="a folder of inference code")
     sub.add_argument("--load", action="store_true", help="profile the load of the model, and not an output")
-    sub = command("submit", submit, "evaluate one candidate and print the verdict", run + ("two_arms",))
+
+
+def submit_flags(sub) -> None:
     sub.add_argument("--candidate", required=True, type=folder, help="a folder of inference code")
     sub.add_argument("--best", type=folder, help="the folder of the current best; the default is the starting code")
-    sub = command("campaign", campaign, "start a campaign of the agent, or continue one",
-                  ("target", "gpu", "modal", "store", "option", "workload", "release_memory", "two_arms", "yes"),
-                  target=False)
+
+
+def campaign_flags(sub) -> None:
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")
     sub.add_argument("--folder", type=folder, help="continue the campaign in this folder")
@@ -531,33 +525,96 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--effort", help="the effort of the agent, such as medium; the default is AGENT_EFFORT in "
                                       "harness/config.py")
     sub.add_argument("--max-sessions", type=int, help="stop after this many sessions, with no final measurement")
-    command("status", status, "the state, the attempts and the cost of a campaign", ("store",)).add_argument(
-        "--campaign", metavar="ID", required=True)
-    sub = command("report", report_command, "what happened in a campaign: outcomes, times, costs and tests",
-                  ("store",))
+
+
+def campaign_id_flag(sub) -> None:
     sub.add_argument("--campaign", metavar="ID", required=True)
+
+
+def report_flags(sub) -> None:
+    campaign_id_flag(sub)
     sub.add_argument("--compare", metavar="ID", help="a second campaign, to compare the final bests")
-    sub = command("smoke", smoke_command, "one session on the fake target with the real agent: PASS or FAIL",
-                  ("store", "yes"))
+
+
+def smoke_flags(sub) -> None:
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop", help="where the loop and the agent run")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
     sub.add_argument("--projects", action="store_true", help="a strategy session and then a step of a project that "
                                                              "ends in a checkpoint, instead of one session")
-    sub = command("stop", stop, "end the sandbox of a campaign", ("store",))
-    sub.add_argument("--campaign", metavar="ID", required=True)
+
+
+def stop_flags(sub) -> None:
+    campaign_id_flag(sub)
     sub.add_argument("--finish", action="store_true", help="end the session in progress as at the time limit, save, "
                                                            "and run the final measurement")
-    sub = command("export", export, "put the kept commits of a campaign on a branch of this repository",
-                  ("store",))
+
+
+def export_flags(sub) -> None:
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")
     sub.add_argument("--folder", type=folder, help="the folder of the campaign on this machine")
-    sub = command("cleanup", cleanup_command, "delete the Modal volumes of the harness that are no longer needed: "
-                                              "scratch homes of campaigns that are not running, practice originals "
-                                              "of an earlier starting code", ("store",))
-    sub.add_argument("--yes", "-y", action="store_true", help="delete without asking")
-    args = parser.parse_args(argv)
-    args.function(args)
 
+
+def cleanup_flags(sub) -> None:
+    sub.add_argument("--yes", "-y", action="store_true", help="delete without asking")
+
+
+class Command(NamedTuple):
+    function: Callable  # runs the command with the parsed arguments
+    text: str  # the help
+    shared: tuple[str, ...]  # the names of the shared flags that it takes
+    flags: Callable | None = None  # adds its own flags
+    target_required: bool = True  # whether --target is required, when it takes --target
+
+
+COMMANDS = {
+    "setup": Command(setup, "install the GPU Python of the target on this machine, from its runtime.json, and "
+                            "download its weights", ("target", "option")),
+    "weights": Command(weights, "download the weights of the target to this machine, or with --modal to the Modal "
+                                "volume", ("target", "option", "modal", "yes")),
+    "originals": Command(originals, "make the original outputs", RUN, originals_flags),
+    "calibrate": Command(calibrate, "run the calibration candidates and print the allowed difference and the step "
+                                    "limits", RUN + ("two_arms",), calibrate_flags),
+    "profile": Command(profile, "profile the starting code, or the folder given with --candidate", RUN, profile_flags),
+    "submit": Command(submit, "evaluate one candidate and print the verdict", RUN + ("two_arms",), submit_flags),
+    "campaign": Command(campaign, "start a campaign of the agent, or continue one",
+                        ("target", "gpu", "modal", "store", "option", "workload", "release_memory", "two_arms", "yes"),
+                        campaign_flags, target_required=False),
+    "status": Command(status, "the state, the attempts and the cost of a campaign", ("store",), campaign_id_flag),
+    "report": Command(report_command, "what happened in a campaign: outcomes, times, costs and tests", ("store",),
+                      report_flags),
+    "smoke": Command(smoke_command, "one session on the fake target with the real agent: PASS or FAIL",
+                     ("store", "yes"), smoke_flags),
+    "stop": Command(stop, "end the sandbox of a campaign", ("store",), stop_flags),
+    "export": Command(export, "put the kept commits of a campaign on a branch of this repository", ("store",),
+                      export_flags),
+    "cleanup": Command(cleanup_command, "delete the Modal volumes of the harness that are no longer needed: scratch "
+                                        "homes of campaigns that are not running, practice originals of an earlier "
+                                        "starting code", ("store",), cleanup_flags),
+}
+
+
+def parser() -> argparse.ArgumentParser:
+    made = argparse.ArgumentParser(prog="sinter", description=__doc__,
+                                   formatter_class=argparse.RawDescriptionHelpFormatter)
+    subparsers = made.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    shared = shared_flags()
+    for name, command in COMMANDS.items():
+        sub = subparsers.add_parser(name, help=command.text, description=command.text)
+        sub.set_defaults(function=command.function, **{dest: None for dest in shared if dest not in command.shared})
+        for dest in command.shared:
+            flag_names, settings = shared[dest]
+            sub.add_argument(*flag_names, **settings,
+                             **({"required": command.target_required} if dest == "target" else {}))
+        if command.flags:
+            command.flags(sub)
+    return made
+
+
+@entry
+def main(argv: list[str] | None = None) -> None:
+    load_env()
+    args = parser().parse_args(argv)
+    args.function(args)
 
 if __name__ == "__main__":
     main()
