@@ -7,7 +7,7 @@ from conftest import FAST
 from test_campaign import campaign, scripted  # noqa: F401  (campaign is a fixture)
 
 from harness import report as campaign_report
-from harness import workspace
+from harness import keys, workspace
 from harness.cli import main
 from harness.config import GPU_DOLLARS_PER_SECOND
 from harness.records import attempts, spend
@@ -70,12 +70,12 @@ def test_scratch_runs_return_their_output_and_the_session_goes_on(campaign, tmp_
     assert "Verdict: kept." in report["tested"] and report["after"].startswith("Exit code 0.")  # the session goes on
 
     (record,) = attempts(campaign.store, "fake")
-    assert "scratch" not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    assert "scratch" not in campaign.store.get(keys.change(keys.attempt("fake", record["id"]))).decode()
     state, spent = campaign.state, [entry for entry in spend(campaign.store) if entry["what"][0].startswith("scratch/")]
     assert state["scratch_runs"] == 7 and len(spent) == 7 and state["scratch_seconds"] >= 2
     assert state["scratch_dollars"] == pytest.approx(sum(entry["dollars"] for entry in spent))
     assert state["gpu_dollars"] == pytest.approx(state["scratch_dollars"])  # the evaluations here cost nothing
-    stored = [json.loads(campaign.store.get(key)) for key in campaign.store.keys("scratch/fake/")]
+    stored = [json.loads(campaign.store.get(key)) for key in campaign.store.keys(keys.run("scratch", "fake"))]
     assert sorted(entry["exit_code"] for entry in stored) == [-9, 0, 0, 0, 0, 0, 1]
     assert (campaign.workspace / ".harness" / "scratch" / "1" / "timings.txt").exists()
     text = campaign_report.text(campaign_report.load(campaign.store, "fake-1"))

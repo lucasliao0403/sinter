@@ -89,7 +89,7 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert state["streak"] == 0 and state["kept"] == 1 and state["agent_dollars"] == 0.25 and state["profile"]
     assert record["verdict"] == "kept" and record["hypothesis"] == "compute each row once"
     assert record["special_note"] == "the row loop ran four times. " + "x" * 5000 and record["parent"] == state["base"]
-    assert "if True" in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    assert "if True" in campaign.store.get(keys.change(keys.attempt("fake", record["id"]))).decode()
     assert "kind 1, 96x96" in campaign.answer({"command": "kb", "arguments": ["profile", record["id"]]})[0]
     assert "No profile" in campaign.answer({"command": "kb", "arguments": ["profile", "../x"]})[0]
 
@@ -199,7 +199,7 @@ def test_a_lossy_change_is_reverted(campaign, tmp_path):
     (record,) = attempts(campaign.store, "fake")  # a session with no verdict keeps its files as an attempt
     assert campaign.state["streak"] == 1 and record["verdict"] == "unfinished"
     assert record["hypothesis"] == "seven steps are enough"
-    assert "STEPS = 7" in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    assert "STEPS = 7" in campaign.store.get(keys.change(keys.attempt("fake", record["id"]))).decode()
 
 
 def test_a_change_that_passes_the_quick_stage_and_fails_later_is_rejected(campaign, tmp_path):
@@ -427,8 +427,8 @@ def test_commands_run_while_a_test_runs_and_edits_do_not_change_it(campaign, tmp
     record, unfinished = sorted(attempts(campaign.store, "fake"), key=lambda record: record["created"])
     assert record["verdict"] == "kept" and campaign.state["best"] == record["commit"]
     assert unfinished["verdict"] == "unfinished" and WRONG in campaign.store.get(
-        f"attempts/fake/{unfinished['id']}/change.diff").decode()
-    assert WRONG not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+        keys.change(keys.attempt("fake", unfinished["id"]))).decode()
+    assert WRONG not in campaign.store.get(keys.change(keys.attempt("fake", record["id"]))).decode()
     assert WRONG in report["source"] and "fakemodel.py" in report["status"]  # the edit stays, not committed
 
 
@@ -488,7 +488,7 @@ def test_a_session_goes_on_after_a_verdict(campaign, tmp_path):
     assert rejected["parent"] == kept["parent"] == state["base"] and unfinished["parent"] == state["best"]
     assert workspace.subject(campaign.workspace, state["best"]) == "one pass on every image"
     assert kept["special_note"] == "the wide images were the slow ones" and unfinished["hypothesis"] == "a black image is fast"
-    assert "range(1)" in campaign.store.get(f"attempts/fake/{kept['id']}/change.diff").decode()
+    assert "range(1)" in campaign.store.get(keys.change(keys.attempt("fake", kept["id"]))).decode()
     assert state["streak"] == 0 and state["kept"] == 1 and state["sessions"] == 1
     assert workspace.head(campaign.workspace) == state["best"] and workspace.is_clean(campaign.workspace)
     gain = kept["decision"]["speed"]  # each test times both arms on one host; two tests may not share one
@@ -638,7 +638,7 @@ def test_any_session_can_store_a_new_list_of_directions(campaign, tmp_path):
                      "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
     assert "List 1 is stored, with 2 directions" in first["stored"] and "Verdict: kept." in first["tested"]
     (record,) = attempts(campaign.store, "fake")
-    assert "directions.md" not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
+    assert "directions.md" not in campaign.store.get(keys.change(keys.attempt("fake", record["id"]))).decode()
     second = scripted(campaign, tmp_path, "out['left'] = str(pathlib.Path('directions.md').exists())\n"
                       f"pathlib.Path('directions.md').write_text({DIRECTIONS.replace('a vectorized step', 'a fused step')!r})"
                       "\nout['stored'] = run('.harness/bin/directions')")
@@ -822,8 +822,8 @@ def test_a_checkpoint_where_the_harness_failed_says_only_that(campaign, tmp_path
     evaluate = campaign.evaluate
 
     def broken(*args, **fields):
-        out, result, run = evaluate(*args, **fields)
-        return out, result | {"harness_error": "the GPU fell off"}, run
+        test, out, result, run = evaluate(*args, **fields)
+        return test, out, result | {"harness_error": "the GPU fell off"}, run
 
     monkeypatch.setattr(campaign, "evaluate", broken)
     report = step(campaign, tmp_path, 1, "run('.harness/bin/project', 'p', 'a plan')")

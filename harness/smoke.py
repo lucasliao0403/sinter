@@ -42,7 +42,7 @@ def store_for(host: str) -> str:
 
 def prepare(store_uri: str) -> None:
     """Puts the original outputs of the fake target in the store. Its hidden cases are in the repository."""
-    LocalRunner(store_uri).run([originals_job("fake", "cpu", f"originals-runs/fake/{new_id()}")])
+    LocalRunner(store_uri).run([originals_job("fake", "cpu", keys.run("originals-runs", "fake", new_id()))])
 
 
 def verdict(store, campaign_id: str, projects: bool = False) -> tuple[bool, str, dict]:

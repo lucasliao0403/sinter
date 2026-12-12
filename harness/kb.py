@@ -105,7 +105,7 @@ def attempts(store, target: str, sql: str | None = None) -> str:
 
 
 def diff(store, target: str, attempt: str) -> str:
-    key = f"attempts/{target}/{attempt}/change.diff"
+    key = keys.change(keys.attempt(target, attempt))
     return store.get(key).decode() if re.fullmatch(r"[\w-]+", attempt) and store.exists(key) else f"No attempt {attempt}."
 
 
@@ -114,9 +114,9 @@ def answer_of(store, target: str, test: str) -> str:
     its record."""
     if re.fullmatch(r"[\w-]+", test):
         for what in ("attempts", "checks"):
-            if store.exists(key := f"{what}/{target}/{test}/answer.txt"):
+            if store.exists(key := keys.answer(keys.run(what, target, test))):
                 return store.get(key).decode()
-        if store.exists(key := f"attempts/{target}/{test}/record.json"):
+        if store.exists(key := keys.record(keys.attempt(target, test))):
             return f"No answer is stored for {test}. Its record:\n{json.dumps(json.loads(store.get(key)), indent=1)}"
     return f"No test {test}."
 
@@ -125,7 +125,7 @@ def profile(store, target: str, test: str) -> str:
     """A test that gave a verdict is under attempts/, and a checkpoint under checks/."""
     if re.fullmatch(r"[\w-]+", test):
         for what in ("attempts", "checks"):
-            if text := comparison(read_test_profiles(store, f"{what}/{target}/{test}")):
+            if text := comparison(read_test_profiles(store, keys.run(what, target, test))):
                 return text
     return f"No profile of a test {test}."
 

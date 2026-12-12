@@ -409,19 +409,20 @@ class Campaign:
 
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
 
-    def evaluate(self, what: str, candidate: Path, work: Path, **fields) -> tuple[str, dict, dict]:
-        """Runs one evaluation: of the candidate alone against the stored times of the best in one arm."""
-        out = f"{what}/{self.state['target']}/{new_id()}"
+    def evaluate(self, what: str, candidate: Path, work: Path, **fields) -> tuple[str, str, dict, dict]:
+        """Runs one evaluation: of the candidate alone against the stored times of the best in one arm. Returns the
+        id of the test, the store folder of its run, its result and the paid run."""
+        test = new_id()
+        out = keys.run(what, self.state["target"], test)
         best = None if self.one_arm else workspace.export(self.workspace, self.state["best"], work / "best")
         times = {"best_times": self.times} if self.one_arm else {}
         kind, verdicts = ("test", ("kept", "rejected")) if what == "attempts" else ("checkpoint", ("checkpoint",))
         run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, self.option,
                                        self.workload, **fields, **times),
-                        turn=self.turn(f"{kind} {out.rsplit('/', 1)[1]}", verdicts))
-        test = out.rsplit("/", 1)[1]
+                        turn=self.turn(f"{kind} {test}", verdicts))
         self.evaluated = out
         self.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
-        return out, read_result(self.runner.store, out), run
+        return test, out, read_result(self.runner.store, out), run
 
     def failure(self, out: str, arm: dict) -> str:
         """What the agent may see of a failed candidate: the error, and the log up to the end of the practice cases."""
@@ -462,12 +463,12 @@ class Campaign:
                          f"{1 + self.rule.more_memory:.2f} times the best.")
         return "\n".join(lines)
 
-    def profile_answer(self, out: str) -> str:
+    def profile_answer(self, out: str, test: str) -> str:
         """The profiles of the two arms of a test, side by side, and how to read them again."""
         text = comparison(read_test_profiles(self.store, out))
-        return f"{text}\nRead this again with `.harness/bin/kb profile {out.rsplit('/', 1)[1]}`." if text else ""
+        return f"{text}\nRead this again with `.harness/bin/kb profile {test}`." if text else ""
 
-    def quick_answer(self, out: str, result: dict) -> tuple[str, int]:
+    def quick_answer(self, out: str, test: str, result: dict) -> tuple[str, int]:
         """What the agent sees of the practice cases of a test, with the profiles of the two arms, or in one arm with
         the profile of the best from the start of the session."""
         if harness_failed(result):
@@ -478,7 +479,7 @@ class Campaign:
         self.lend_profile(out, result)
         table = self.practice_table(result, f"Each practice prompt ran {self.state['quick_repeats']} times. The time "
                                             "is the mean of the runs after the first.")
-        return "\n\n".join(part for part in (table, load_text(result), self.profile_answer(out)) if part), 0
+        return "\n\n".join(part for part in (table, load_text(result), self.profile_answer(out, test)) if part), 0
 
     def lend_profile(self, out: str, result: dict) -> None:
         """In one arm, the profile of the best's practice output of the profiled kind, from the start of the session,
@@ -508,7 +509,8 @@ class Campaign:
     def measure_best(self) -> None:
         """In one arm: times the best alone, as a test times a candidate, and stores its times for the tests to
         compare with."""
-        out, commit = f"baselines/{self.state['target']}/{new_id()}", self.state["best"]
+        source, commit = new_id(), self.state["best"]
+        out = keys.run("baselines", self.state["target"], source)
         with scratch() as work:
             best = workspace.export(self.workspace, commit, Path(work) / "best")
             job = evaluation_job(self.state["target"], self.runner.gpu, out, None, best, self.option, self.workload,
@@ -520,12 +522,13 @@ class Campaign:
             if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
                 why = result.get("harness_error") or result["arms"]["best"]["error"]
                 raise RuntimeError(f"its run {out} failed: {str(why)[-2000:]}")
-            self.keep_times(times_of(result, self.limits, "best"), job, best, out, commit)
+            self.keep_times(times_of(result, self.limits, "best"), job, best, out, source, commit)
 
-    def keep_times(self, times: dict, job: dict, code: Path, source: str, commit: str) -> None:
-        """Stores ``times`` as those of the best, ``commit``, whose code is in ``code``."""
-        key = times_key(job, code, source.rsplit("/", 1)[1])
-        made = times | {"commit": commit, "campaign": self.state["id"], "source": source, "created": time.time()}
+    def keep_times(self, times: dict, job: dict, code: Path, out: str, source: str, commit: str) -> None:
+        """Stores ``times`` as those of the best, ``commit``, whose code is in ``code``. They come from the run
+        ``source``, in the store folder ``out``."""
+        key = times_key(job, code, source)
+        made = times | {"commit": commit, "campaign": self.state["id"], "source": out, "created": time.time()}
         self.store.put(key, json.dumps(made, indent=1).encode())
         self.times = made | {"key": key}
 
@@ -700,10 +703,11 @@ class Campaign:
         self.chain, self.stepped = {"project": project["id"], "step": project["step"] + 1}, True
         if not project["last"]:
             return "No step of this project stored files. This step starts from the current best."
-        last = json.loads(self.store.get(f"attempts/{self.state['target']}/{project['last']}/record.json"))
+        stored = keys.attempt(self.state["target"], project["last"])
+        last = json.loads(self.store.get(keys.record(stored)))
         if last["verdict"] == "kept":
             return f"The last step ended with a kept test, attempt {project['last']}: its files are the current best."
-        change = self.store.get(f"attempts/{self.state['target']}/{project['last']}/change.diff").decode()
+        change = self.store.get(keys.change(stored)).decode()
         if not change:
             return f"The last step, attempt {project['last']}, changed no file. This step starts from the current best."
         if not workspace.apply_diff(self.workspace, change):
@@ -739,17 +743,17 @@ class Campaign:
         self.tests += 1
         with scratch() as work:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
-            out, result, run = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
+            test, out, result, run = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
                                              practice_repeats=self.state["quick_repeats"], profile=kinds[0],
                                              caches=self.caches(), **self.checks())
-        quick, code = self.quick_answer(out, result)
+        quick, code = self.quick_answer(out, test, result)
         if harness_failed(result):
             return quick, code
         rows = practice_report(result, self.limits) if not code else []
         if code or not all(row["pass"] for row in rows):
             return (f"{quick}\nThe checkpoint failed: the {self.output}s must all be correct. Nothing is stored. "
                     "Fix the files and run checkpoint again."), 1
-        self.record(out.rsplit("/", 1)[1], commit, "checkpoint", [f"the {self.output}s of the quick stage are correct"],
+        self.record(test, commit, "checkpoint", [f"the {self.output}s of the quick stage are correct"],
                     {"practice": rows}, run, what)
         return (f"{quick}\nThe checkpoint is stored: step {self.chain['step']} of {STEPS_PER_PROJECT} of project "
                 f"{project['name']!r}. The files stay in this folder, committed. The next step starts from the files "
@@ -901,7 +905,7 @@ class Campaign:
             with scratch() as work:
                 candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
                 stop = {"limits": asdict(self.limits), "rule": asdict(self.rule)}
-                out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
+                test, out, result, run = self.evaluate("attempts", candidate, Path(work), quick=kinds, stop=stop,
                                                  practice_repeats=self.state["quick_repeats"],
                                                  passes=self.state["timed_passes"], profile=kinds[0],
                                                  caches=self.caches(), pooled=pooled,
@@ -909,10 +913,11 @@ class Campaign:
                 decision = decide(result, self.limits, self.rule)
                 if decision["verdict"] == "kept" and self.state["best"] == parent and self.one_arm:
                     # The runs of a kept test in one arm are the stored times of the new best.
-                    self.keep_times(times_of(result, self.limits, "candidate"), result["job"], candidate, out, commit)
+                    self.keep_times(times_of(result, self.limits, "candidate"), result["job"], candidate, out, test,
+                                    commit)
         finally:
             self.testing.discard(key)
-        quick, code = self.quick_answer(out, result)
+        quick, code = self.quick_answer(out, test, result)
         stopped = result.get("arms", {}).get("candidate", {}).get("stopped") or {}
         if code or stopped.get("stage") == "quick":  # no verdict: the session goes on
             why = f"\nThe test ended after the quick stage: {stopped['why']}." if stopped else ""
@@ -922,7 +927,6 @@ class Campaign:
             decision |= {"verdict": "rejected", "reasons": [
                 f"another test was kept while this test ran: commit {self.state['best'][:12]} is the current best now, "
                 f"and this test measured against {parent[:12]}. Test the files again against the current best."]}
-        test = out.rsplit("/", 1)[1]
         self.record(test, commit, decision["verdict"], decision["reasons"], decision, run, parent=parent, tree=tree,
                     pooled=[earlier["test"] for earlier in series])
         text = [f"Verdict: {decision['verdict']}."] + [f"- {reason}" for reason in decision["reasons"]]
@@ -979,7 +983,7 @@ class Campaign:
 
     def own_runs(self, test: str) -> list[dict]:
         """The runs of the hidden prompts of an earlier test, by kind, without the runs that it pooled."""
-        result = read_result(self.runner.store, f"attempts/{self.state['target']}/{test}")
+        result = read_result(self.runner.store, keys.attempt(self.state["target"], test))
         return [{key: row[key] for key in ("kind", "best_runs", "candidate_runs", "processes", "best_processes")
                  if key in row} for row in hidden_report(result, self.limits)]
 
@@ -1003,7 +1007,7 @@ class Campaign:
                         "from the top of the folder."), 1
             self.scripts += 1
             self.step_runs += 1
-            number, out = self.scripts, f"scratch/{self.state['target']}/{new_id()}"
+            number, out = self.scripts, keys.run("scratch", self.state["target"], new_id())
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
             # The script reads the practice part of the originals.
             originals = base_job(self.state["target"], self.runner.gpu, self.option)["originals"]
@@ -1017,7 +1021,7 @@ class Campaign:
                                                    "arguments": arguments[1:], "seconds": SCRATCH_SECONDS}
                                                   | ({"warm": True} if warm else {}), self.turn(f"{kind} {number}"))
         self.charge_scratch(run, out, ran=True)
-        self.store.put(f"{out}/result.json", json.dumps(
+        self.store.put(keys.result(out), json.dumps(
             {"campaign": self.state["id"], "session": self.state["sessions"] + 1, "arguments": arguments,
              "paid_seconds": run.seconds, "dollars": run.dollars}
             | {key: value for key, value in result.items() if key not in ("files", "logs")}, indent=1).encode())
@@ -1085,13 +1089,13 @@ class Campaign:
         text = " ".join(arguments).strip()
         if not self.records or not text:
             return 'A note needs an attempt from this session and a text: .harness/bin/note "<text>".', 1
-        key = f"attempts/{self.state['target']}/{self.records[-1]['id']}/record.json"
+        key = keys.record(keys.attempt(self.state["target"], self.records[-1]["id"]))
         self.store.put(key, json.dumps(json.loads(self.store.get(key)) | {"special_note": text}, indent=1).encode())
         return "The note is saved.", 0
 
     def profile_best(self) -> None:
         """Profiles the current best on every kind, in a job of its own."""
-        out, commit = f"profiles/{self.state['target']}/{new_id()}", self.state["best"]
+        out, commit = keys.run("profiles", self.state["target"], new_id()), self.state["best"]
         with scratch() as work:
             best = workspace.export(self.workspace, commit, Path(work) / "best")
             self.paid(profile_job(self.state["target"], self.runner.gpu, out, best, self.option, self.workload,
@@ -1203,7 +1207,7 @@ class Campaign:
             text = "\n".join(self.notes + [text])
             if self.evaluated:
                 try:
-                    self.store.put(f"{self.evaluated}/answer.txt", text.encode())
+                    self.store.put(keys.answer(self.evaluated), text.encode())
                 except Exception as error:
                     print(f"could not store the answer of {self.evaluated}: {error!r}", flush=True)
             draft = home / "answers" / f"{path.stem}.tmp"
@@ -1373,7 +1377,7 @@ class Campaign:
         write."""
         if self.state["best"] == self.state["base"]:
             return None
-        out = f"finals/{self.state['target']}/{new_id()}"
+        out = keys.run("finals", self.state["target"], new_id())
         with scratch() as work:
             base = workspace.export(self.workspace, self.state["base"], Path(work) / "best")
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "candidate")

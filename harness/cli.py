@@ -123,7 +123,7 @@ def setup(args) -> None:
 def originals(args) -> None:
     run_on = runner(args)
     paid(args, run_on.gpu)
-    out = f"originals-runs/{args.target}/{new_id()}"
+    out = keys.run("originals-runs", args.target, new_id())
     run = run_on.run([originals_job(args.target, run_on.gpu, out, target_option(args), workload(args),
                                     repeats=args.repeats, **options(args))])
     # A case that already has an original is skipped, so a second set of cases adds only its own originals.
@@ -164,7 +164,7 @@ def report_chains(chains: list[dict]) -> None:
 def submit(args) -> None:
     run_on = runner(args)
     paid(args, run_on.gpu)
-    out = f"attempts/{args.target}/{new_id()}"
+    out = keys.attempt(args.target, new_id())
     option, chosen = target_option(args), workload(args)
     best, allowed = args.best or starting_code(args.target), limits(args.target, run_on.gpu, option, chosen)
     checks = {"checks": {"limits": asdict(allowed)}} if allowed.steps else {}
@@ -180,7 +180,7 @@ def submit(args) -> None:
     print(json.dumps(decide(result, allowed), indent=2))
     if result.get("arms", {}).get("candidate", {}).get("status") == "ok":
         print(kind_table(hidden_report(result, allowed)))
-    print(f"raw result: {out}/result.json")
+    print(f"raw result: {keys.result(out)}")
 
 
 def calibrate(args) -> None:
@@ -407,7 +407,7 @@ def campaign(args) -> None:
 def profile(args) -> None:
     run_on = runner(args)
     paid(args, run_on.gpu)
-    out = f"profiles/{args.target}/{new_id()}"
+    out = keys.run("profiles", args.target, new_id())
     job = load_profile_job if args.load else profile_job
     run = run_on.run([job(args.target, run_on.gpu, out, args.candidate or starting_code(args.target),
                           target_option(args), workload(args), **options(args))])

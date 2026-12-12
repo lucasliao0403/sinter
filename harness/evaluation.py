@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from harness import keys
 from harness.adapter import TARGETS, starting_code
 from harness.compare import Limits
 from harness.config import gpu_type
@@ -68,7 +69,7 @@ def alternated(run, job: dict, best: Path, candidate: Path, rounds: int, store_u
                 for name, code in order]
         runs.append(run(jobs))
         for (name, _), made in zip(order, jobs):
-            key = f"{made['out']}/result.json"
+            key = keys.result(made["out"])
             parts[name, index] = json.loads(store.get(key)) if store.exists(key) else \
                 {"harness_error": f"round {index} of the {name} arm left no result at {key}"}
         if any("harness_error" in parts[name, index] or parts[name, index]["arms"][name]["status"] != "ok"
@@ -88,12 +89,12 @@ def alternated(run, job: dict, best: Path, candidate: Path, rounds: int, store_u
             failed = next((arm for arm in arms if arm["status"] != "ok"), arms[0])
             result["arms"][name] = arms[0] | {key: failed[key] for key in ("status", "error", "failed_in")} | {
                 "runs": [run | {"process": index} for index, arm in enumerate(arms, 1) for run in arm["runs"]]}
-    store.put(f"{out}/result.json", json.dumps(result, indent=1).encode())
+    store.put(keys.result(out), json.dumps(result, indent=1).encode())
     return result, runs
 
 
 def read_result(store_uri: str, out: str) -> dict:
-    return json.loads(open_store(store_uri).get(f"{out}/result.json"))
+    return json.loads(open_store(store_uri).get(keys.result(out)))
 
 
 def limits_key(gpu: str, option: str = "", workload: str = DEFAULT) -> str:
