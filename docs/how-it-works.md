@@ -90,7 +90,7 @@ After every five evaluations in a row with no kept change (`STRATEGY_EVERY` in `
 A sampler of many steps makes small rounding differences larger, so a change that does the same math in another order can move the final output out of the allowed difference. Single steps show such a change for what it is. A target can offer them (`harness/adapter.py`): the starting state of a case, one step from a given state, the decode of a final state and the number of steps. `generate` must be the chain of these.
 
 - An originals run also chains the single steps of the original code and stores the state before every step and the final state, each under its own key next to the original outputs. It checks that the decode of the final state is the original output.
-- An evaluation job with `checks` (`harness/gpu/evaluate.py`) measures an arm, untimed, always against the original's stored states:
+- An evaluation job with `checks` (`harness/gpu/steps.py`) measures an arm, untimed, always against the original's stored states:
   - the step check: every step, each run from the original's state and compared with the original's next state. The error of a step is $\mathrm{rms}(c - o) / \mathrm{rms}(o - x)$, where $x$ is the given state, $o$ the original's result and $c$ the arm's. The bias is $|\mathrm{mean}(c - o)| / \mathrm{rms}(c - o)$.
   - the decode check: the decode of the original's final state, compared with the original output.
   - the loop check, on a few cases drawn at random after the last output: the arm's own output, compared with the decode of the chain of its own single steps. It shows what `generate` does that single steps do not, such as a step cache or fewer steps.

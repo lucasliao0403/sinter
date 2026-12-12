@@ -1,5 +1,5 @@
 """The single-step checks of one arm: rule B of one case, and the checks summed up over the cases.
-``harness.gpu.evaluate`` measures them per case."""
+``harness.gpu.steps`` measures them per case."""
 
 from harness.compare import Limits, within
 

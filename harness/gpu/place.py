@@ -8,7 +8,7 @@ next, with the home folder of the compile caches next to it, and each file of th
 its bytes came there (``place``): a file whose bytes changed gets a time later than every file of the caches, so ninja
 builds again exactly what it feeds.
 
-The times of the code go with a compile cache (``harness.gpu.evaluate``), so a cache restored in a fresh machine sets
+The times of the code go with a compile cache (``harness.gpu.slots``), so a cache restored in a fresh machine sets
 the same times. Ninja also compares the time of an output with the one that its log holds, to the nanosecond, so a
 cache keeps the exact time of each of its files too (``set_times``).
 """

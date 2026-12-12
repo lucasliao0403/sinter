@@ -2,12 +2,14 @@
 
 import json
 import os
-import select
 import subprocess
 import sys
 import time
+from enum import StrEnum
 from functools import cache
 from pathlib import Path
+
+from harness.gpu.replies import ENDED, LATE, Replies
 
 HARNESS_ROOT = Path(__file__).resolve().parent.parent.parent
 SECRET_PREFIXES = ("AWS_", "MODAL_", "HF_", "BENCH_", "HARNESS_")  # never passed to the code under test
@@ -41,7 +43,7 @@ def cuda_home() -> Path:
 
 def tool_env(home: Path) -> dict[str, str]:
     """Puts the CUDA tools and the commands of a virtual environment, such as ninja, on the path, and the compile
-    caches of the kernel tools under ``home/.cache``, which ``harness.gpu.evaluate`` stores.
+    caches of the kernel tools under ``home/.cache``, which ``harness.gpu.slots`` stores.
 
     Triton uses ``home/.triton`` and ``torch.utils.cpp_extension`` uses ``home/.cache/torch_extensions`` on their own.
     TorchInductor keeps its graphs and the Triton kernels that it compiles in ``TORCHINDUCTOR_CACHE_DIR``. The CuTe
@@ -75,6 +77,19 @@ def offline(command: list[str], python: str = sys.executable) -> list[str]:
     that root to the user that starts it, and gains no right outside the namespace. ``python`` sets up the loopback,
     so the user must be able to run it."""
     return ["unshare", "--user", "--map-root-user", "--net", python, "-I", "-c", LOOPBACK_UP, *command]
+
+
+def confined(command: list[str], user: int, python: str = sys.executable) -> tuple[list[str], dict]:
+    """For a harness that is root of the machine (``machine_root``): ``command`` in a network of its own where the
+    machine allows one (``offline``, set up with ``python``), and the arguments of ``subprocess.Popen`` that run it as
+    ``user``, with no other group."""
+    identity = {"user": user, "group": user, "extra_groups": []}
+    return (offline(command, python) if isolated(python) else command), identity
+
+
+def public_env() -> dict[str, str]:
+    """The variables of this process without the harness's secrets (``SECRET_PREFIXES``)."""
+    return {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
 
 
 @cache
@@ -130,19 +145,28 @@ def unreadable_message(path: str) -> str:
             "harness as another user.")
 
 
+class Status(StrEnum):
+    """The status of an arm, as the result of a job holds it."""
+    OK = "ok"  # its worker answers, or it ended during the single-step checks (``Arm.ended``)
+    CRASH = "crash"  # its worker ended, or sent an error or a reply that is not JSON
+    TIMEOUT = "timeout"  # its worker did not answer in time
+
+
 class Arm:
-    def __init__(self, name: str, target: str, code: Path, workdir: Path, option: str = "", home: Path | None = None):
+    def __init__(self, name: str, target: str, code: Path, workdir: Path, option: str = "", home: Path | None = None,
+                 placed: dict | None = None):
         """A worker of ``code``. An arm of a test gets the home folder of its fixed folder (``harness.gpu.place``),
         with its own compile caches; a scratch script gives its own ``home``, so that the caches last between its
-        loads."""
-        self.name, self.status, self.error = name, "ok", None
+        loads. ``placed``: the times of the code files in the fixed folder, which go with its compile cache."""
+        self.name, self.error = name, None
+        self.status = Status.OK  # a failed arm is stopped and stays failed
         self.ended = False  # the worker ended during the single-step checks, which fails no output
+        self.placed = {} if placed is None else placed
         self.out = workdir / name
         (self.out / "home").mkdir(parents=True)
         self.home = home = home or self.out / "home"
         self.log_path = workdir / f"{name}.log"
-        env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
-        env |= {"PYTHONPATH": str(HARNESS_ROOT), "HOME": str(home), "TMPDIR": str(self.out / "home")}
+        env = public_env() | {"PYTHONPATH": str(HARNESS_ROOT), "HOME": str(home), "TMPDIR": str(self.out / "home")}
         env |= tool_env(home)
         self.reply_fd, write_fd = os.pipe()
         command = [sys.executable, "-m", "harness.gpu.worker", "--target", target, "--option", option, "--code",
@@ -151,48 +175,49 @@ class Arm:
         if machine_root():  # as root, the code under test runs as a user that cannot read the evaluator's files
             for folder in (self.out, self.out / "home"):
                 os.chown(folder, UNPRIVILEGED, UNPRIVILEGED)
-            identity = {"user": UNPRIVILEGED, "group": UNPRIVILEGED, "extra_groups": []}
             env |= {"USER": UNPRIVILEGED_NAME, "LOGNAME": UNPRIVILEGED_NAME}  # for getpass.getuser() and the like
-            if isolated():  # and cannot reach the network, which the evaluator uses with the store's keys
-                command = offline(command)
+            # and cannot reach the network, which the evaluator uses with the store's keys
+            command, identity = confined(command, UNPRIVILEGED)
         with open(self.log_path, "wb") as log:
             self.process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, pass_fds=[write_fd], env=env,
                 cwd=self.out, **identity)
         os.close(write_fd)
-        self.pending = b""
+        self.replies = Replies(self.reply_fd)
 
     def request(self, message: dict, timeout: float) -> dict | None:
         """The worker's answer, or None when the arm has failed. A failed arm is stopped and stays failed."""
-        if self.status != "ok":
+        if self.status != Status.OK:
             return None
         try:
             self.process.stdin.write(json.dumps(message).encode() + b"\n")
             self.process.stdin.flush()
         except (OSError, ValueError):  # ValueError: the arm was stopped
-            return self.fail("crash", "the process exited")
-        deadline = time.monotonic() + timeout
-        while b"\n" not in self.pending:
-            ready, _, _ = select.select([self.reply_fd], [], [], max(0.0, deadline - time.monotonic()))
-            if not ready:
-                return self.fail("timeout", f"no answer in {timeout:.0f} s")
-            chunk = os.read(self.reply_fd, 65536)
-            if not chunk:
-                return self.fail("crash", "the process exited")
-            self.pending += chunk
-        line, _, self.pending = self.pending.partition(b"\n")
-        try:
-            answer = json.loads(line)
-        except ValueError:
-            return self.fail("crash", f"a reply that is not JSON: {line[:200]!r}")
+            return self.fail(Status.CRASH, "the process exited")
+        answer, why = self.replies.next(time.monotonic() + timeout)
+        if why == LATE:
+            return self.fail(Status.TIMEOUT, f"no answer in {timeout:.0f} s")
+        if why == ENDED:
+            return self.fail(Status.CRASH, "the process exited")
+        if why:
+            return self.fail(Status.CRASH, why)
         if "error" in answer:
-            return self.fail("crash", answer["error"])
+            return self.fail(Status.CRASH, answer["error"])
         return answer
 
-    def fail(self, status: str, error: str) -> None:
+    def fail(self, status: Status, error: str) -> None:
         self.status, self.error = status, error
         self.stop()
         return None
+
+    def ended_in_checks(self) -> str | None:
+        """After a single-step check: a crash or a timeout there ends the worker but fails no output, so the arm is
+        ``ended`` and its status is OK again. Returns the failure, or None when the worker still runs."""
+        if self.status == Status.OK:
+            return None
+        failure = f"{self.status} during the checks: {self.error}"
+        self.status, self.error, self.ended = Status.OK, None, True
+        return failure
 
     def stop(self) -> None:
         """Ends the worker and closes the pipes to it. A second call does nothing more."""

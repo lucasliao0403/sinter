@@ -1,5 +1,8 @@
-from harness.gpu import evaluate
-from harness.gpu.evaluate import read_ahead, read_part, read_weights, weight_files
+from concurrent.futures import ThreadPoolExecutor
+
+from harness.gpu import job as gpu_job
+from harness.gpu import weights
+from harness.gpu.weights import read_ahead, read_part, read_weights, weight_files
 
 
 def test_the_weight_files_are_those_that_the_runtime_names(tmp_path, monkeypatch):
@@ -25,11 +28,11 @@ def test_the_parts_of_a_file_read_it_whole_and_the_job_waits_for_them(tmp_path, 
     path = tmp_path / "w.bin"
     path.write_bytes(bytes(range(256)) * 40)
     assert [read_part(path, offset, 3000) for offset in (0, 3000, 6000, 9000)] == [3000, 3000, 3000, 1240]
-    monkeypatch.setattr(evaluate, "weight_files", lambda job: [path])
-    monkeypatch.setattr(evaluate, "PART", 3000)
-    evaluate.AHEAD.append(read_ahead({}))
+    monkeypatch.setattr(weights, "weight_files", lambda job: [path])
+    monkeypatch.setattr(weights, "PART", 3000)
+    weights.AHEAD.append(read_ahead({}))
     read_weights()
-    assert evaluate.AHEAD == [] and "read_ahead" in evaluate.SPENT
+    assert weights.AHEAD == [] and "read_ahead" in gpu_job.SPENT
 
 
 def test_the_first_load_of_a_script_reads_the_weights_ahead(monkeypatch, tmp_path):
@@ -38,7 +41,7 @@ def test_the_first_load_of_a_script_reads_the_weights_ahead(monkeypatch, tmp_pat
     started = []
     monkeypatch.setattr(bench, "READ", [])
     monkeypatch.setattr(bench, "LOADED", [])
-    monkeypatch.setattr(bench, "read_ahead", lambda job: started.append(job) or evaluate.ThreadPoolExecutor(1))
+    monkeypatch.setattr(bench, "read_ahead", lambda job: started.append(job) or ThreadPoolExecutor(1))
     monkeypatch.setattr(bench, "InProcess", lambda name, code: type("Loaded", (), {"request": lambda *a: {}})())
     monkeypatch.setenv("SCRATCH_TARGET", "fake")
     bench.load(tmp_path)

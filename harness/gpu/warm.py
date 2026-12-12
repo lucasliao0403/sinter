@@ -18,7 +18,6 @@ session, from which a session that ended starts again.
 import json
 import os
 import re
-import select
 import shutil
 import signal
 import subprocess
@@ -26,9 +25,10 @@ import tempfile
 import time
 from pathlib import Path
 
-from harness.gpu import snapshot
-from harness.gpu.arm import isolated, machine_root, offline
-from harness.gpu.processes import ROUNDS, SCRATCH_USER, alive, end_running, naming, send, stop_all
+from harness.gpu import replies, snapshot
+from harness.gpu.arm import confined, machine_root
+from harness.gpu.processes import SCRATCH_USER, alive, end_running, naming, send, send_while, stop_all
+from harness.gpu.replies import Replies
 
 LATE = "the script reached its time limit"  # why a session ends with a script that runs too long
 FOLDER = re.compile(r"sinter-warm-(?P<harness>\d+)-.+")  # the name of a session's folder in the temporary folder
@@ -45,11 +45,7 @@ def end_abandoned() -> None:
     user = SCRATCH_USER if machine_root() else os.getuid()
     for folder in Path(tempfile.gettempdir()).glob("sinter-warm-*"):
         if (match := FOLDER.fullmatch(folder.name)) and not alive(int(match["harness"])):
-            for _ in range(ROUNDS):
-                if not (left := naming(user, folder)):
-                    break
-                send(left, signal.SIGKILL)
-                time.sleep(0.01)
+            send_while(lambda: naming(user, folder), signal.SIGKILL)
             shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -84,7 +80,7 @@ class WarmSession:
                 os.chown(path, SCRATCH_USER, SCRATCH_USER)
         # Open for reading and writing, so that neither end waits for the other to open.
         self.files = [os.open(path, os.O_RDWR) for path in fifos]
-        self.pending = b""
+        self.replies = Replies(self.files[1])
         if self.saved is not None and (pid := snapshot.restore(self.folder / "snapshot")):
             self.process, self.stopped = snapshot.Restored(pid), set(self.saved)
             return True
@@ -92,9 +88,7 @@ class WarmSession:
                    self.option, "--runs", str(self.runs), "--requests", str(fifos[0]), "--replies", str(fifos[1])]
         identity = {}
         if self.root:
-            identity = {"user": SCRATCH_USER, "group": SCRATCH_USER, "extra_groups": []}
-            if isolated(str(self.interpreter)):
-                command = offline(command, str(self.interpreter))
+            command, identity = confined(command, SCRATCH_USER, str(self.interpreter))
         with open(self.folder / "session.log", "ab") as log:
             self.process = subprocess.Popen(command, cwd=self.folder, env=self.env, stdin=subprocess.DEVNULL,
                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True, **identity)
@@ -145,20 +139,13 @@ class WarmSession:
         self.pause() if self.suspended else self.stop()
 
     def answer(self, deadline: float) -> tuple[dict | None, str | None]:
-        while b"\n" not in self.pending:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return None, LATE
-            ready, _, _ = select.select([self.files[1]], [], [], min(left, 1.0))
-            if ready:
-                self.pending += os.read(self.files[1], 65536)
-            elif not self.alive():
-                return None, "its process ended"
-        line, _, self.pending = self.pending.partition(b"\n")
-        try:
-            return json.loads(line), None
-        except ValueError:
-            return None, f"it sent a reply that is not JSON: {line[:200]!r}"
+        """The reply to a script, or None and why the session ends."""
+        answer, why = self.replies.next(deadline, self.alive)
+        if why == replies.LATE:
+            return None, LATE
+        if why == replies.ENDED:
+            return None, "its process ended"
+        return answer, why and f"it sent {why}"
 
     def signal(self, number: int) -> None:
         """Sends ``number`` to every process of the session."""

@@ -6,6 +6,7 @@ import os
 import signal
 import time
 from pathlib import Path
+from typing import Callable
 
 SCRATCH_USER = 65533  # no account: the code of an arm runs as another user, whose processes this user cannot reach
 SCRATCH_NAME = "scratch"  # the name of SCRATCH_USER in the variables of its processes, which a library reads
@@ -42,12 +43,17 @@ def naming(user: int, folder: Path) -> set[int]:
     return found
 
 
+def state_of(pid: int) -> str:
+    """The state of process ``pid`` ("R", "S", "T" for stopped, "Z" for ended, ...), "X" when it has none."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
+    except OSError:
+        return "X"
+
+
 def alive(pid: int) -> bool:
     """Whether process ``pid`` runs or is stopped, and has not ended."""
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in ("Z", "X")
-    except OSError:
-        return False
+    return state_of(pid) not in ("Z", "X")
 
 
 def running(user: int) -> set[int]:
@@ -63,32 +69,30 @@ def send(pids, number: int) -> None:
             pass
 
 
+def send_while(find: Callable[[], set[int]], number: int) -> set[int]:
+    """Sends ``number`` to the processes that ``find`` returns, and again after a short wait while it finds any, at
+    most ``ROUNDS`` times, so that it reaches those that start meanwhile. Returns every process it sent it to."""
+    sent = set()
+    for _ in range(ROUNDS):
+        if not (left := find()):
+            break
+        send(left, number)
+        sent |= left
+        time.sleep(0.01)
+    return sent
+
+
 def stop_all(user: int) -> set[int]:
     """Stops every running process of ``user``, also those that start while it does. Returns those it stopped."""
-    stopped = set()
-    for _ in range(ROUNDS):
-        if not (left := running(user)):
-            break
-        send(left, signal.SIGSTOP)
-        stopped |= left
-        time.sleep(0.01)
-    return stopped
+    return send_while(lambda: running(user), signal.SIGSTOP)
 
 
 def end_all(user: int) -> None:
     """Ends every process of ``user``, also those that are stopped and those that start while it does."""
-    for _ in range(ROUNDS):
-        if not (left := {pid for pid, state in of_user(user).items() if state not in ("Z", "X")}):
-            return
-        send(left, signal.SIGKILL)
-        time.sleep(0.01)
+    send_while(lambda: {pid for pid, state in of_user(user).items() if state not in ("Z", "X")}, signal.SIGKILL)
 
 
 def end_running(user: int) -> None:
     """Ends every running process of ``user``. A stopped process is left as it is: it belongs to a warm session
     (``harness.gpu.warm``) that waits for its next script."""
-    for _ in range(ROUNDS):
-        if not (left := running(user)):
-            return
-        send(left, signal.SIGKILL)
-        time.sleep(0.01)
+    send_while(lambda: running(user), signal.SIGKILL)
