@@ -46,6 +46,17 @@ def test_a_value_that_changed_in_place_is_dropped():
     assert held.changed() == ["weights"] and list(held.HELD) == ["other"]
 
 
+def test_a_plain_object_whose_arrays_changed_in_place_is_dropped():
+    class Loaded:
+        def __init__(self):
+            self.weights, self.me = {"w": np.arange(4.0)}, self  # with a cycle
+
+    kept = held.keep("best", Loaded)
+    assert held.changed() == []
+    kept.weights["w"][0] = 9.0
+    assert held.changed() == ["best"]
+
+
 def test_a_fingerprint_sees_a_change_of_one_byte_and_two_values_that_swap():
     array = np.arange(1001, dtype=np.int16)  # 2002 bytes: 250 words and 2 bytes after them
     swapped = array.copy()
