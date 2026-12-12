@@ -77,6 +77,19 @@ def offline(command: list[str], python: str = sys.executable) -> list[str]:
     return ["unshare", "--user", "--map-root-user", "--net", python, "-I", "-c", LOOPBACK_UP, *command]
 
 
+def confined(command: list[str], user: int, python: str = sys.executable) -> tuple[list[str], dict]:
+    """For a harness that is root of the machine (``machine_root``): ``command`` in a network of its own where the
+    machine allows one (``offline``, set up with ``python``), and the arguments of ``subprocess.Popen`` that run it as
+    ``user``, with no other group."""
+    identity = {"user": user, "group": user, "extra_groups": []}
+    return (offline(command, python) if isolated(python) else command), identity
+
+
+def public_env() -> dict[str, str]:
+    """The variables of this process without the harness's secrets (``SECRET_PREFIXES``)."""
+    return {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
+
+
 @cache
 def isolated(python: str = sys.executable) -> bool:
     """Whether the user of the code under test can have a network of its own (``offline``), with ``python`` to set
@@ -141,8 +154,7 @@ class Arm:
         (self.out / "home").mkdir(parents=True)
         self.home = home = home or self.out / "home"
         self.log_path = workdir / f"{name}.log"
-        env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
-        env |= {"PYTHONPATH": str(HARNESS_ROOT), "HOME": str(home), "TMPDIR": str(self.out / "home")}
+        env = public_env() | {"PYTHONPATH": str(HARNESS_ROOT), "HOME": str(home), "TMPDIR": str(self.out / "home")}
         env |= tool_env(home)
         self.reply_fd, write_fd = os.pipe()
         command = [sys.executable, "-m", "harness.gpu.worker", "--target", target, "--option", option, "--code",
@@ -151,10 +163,9 @@ class Arm:
         if machine_root():  # as root, the code under test runs as a user that cannot read the evaluator's files
             for folder in (self.out, self.out / "home"):
                 os.chown(folder, UNPRIVILEGED, UNPRIVILEGED)
-            identity = {"user": UNPRIVILEGED, "group": UNPRIVILEGED, "extra_groups": []}
             env |= {"USER": UNPRIVILEGED_NAME, "LOGNAME": UNPRIVILEGED_NAME}  # for getpass.getuser() and the like
-            if isolated():  # and cannot reach the network, which the evaluator uses with the store's keys
-                command = offline(command)
+            # and cannot reach the network, which the evaluator uses with the store's keys
+            command, identity = confined(command, UNPRIVILEGED)
         with open(self.log_path, "wb") as log:
             self.process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, pass_fds=[write_fd], env=env,

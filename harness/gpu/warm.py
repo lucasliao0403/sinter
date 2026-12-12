@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from harness.gpu import snapshot
-from harness.gpu.arm import isolated, machine_root, offline
+from harness.gpu.arm import confined, machine_root
 from harness.gpu.processes import ROUNDS, SCRATCH_USER, alive, end_running, naming, send, stop_all
 
 LATE = "the script reached its time limit"  # why a session ends with a script that runs too long
@@ -92,9 +92,7 @@ class WarmSession:
                    self.option, "--runs", str(self.runs), "--requests", str(fifos[0]), "--replies", str(fifos[1])]
         identity = {}
         if self.root:
-            identity = {"user": SCRATCH_USER, "group": SCRATCH_USER, "extra_groups": []}
-            if isolated(str(self.interpreter)):
-                command = offline(command, str(self.interpreter))
+            command, identity = confined(command, SCRATCH_USER, str(self.interpreter))
         with open(self.folder / "session.log", "ab") as log:
             self.process = subprocess.Popen(command, cwd=self.folder, env=self.env, stdin=subprocess.DEVNULL,
                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True, **identity)
