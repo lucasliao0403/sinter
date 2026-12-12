@@ -38,12 +38,6 @@ def record_spend(store, gpu: str, seconds: float, dollars: float, what: list[str
     store.put(f"spend/{stamp}-{gpu}-{secrets.token_hex(2)}.json", json.dumps(entry).encode())
 
 
-def spend(store, since: str = "") -> list[dict]:
-    """Every paid run at or after ``since``, a time in the form of the keys."""
-    entries = [json.loads(store.get(key)) for key in store.keys("spend/")]
-    return [entry for entry in entries if entry["time"] >= since]
-
-
 def write_attempt(store, record: dict, diff: str) -> None:
     prefix = f"attempts/{record['target']}/{record['id']}"
     store.put(f"{prefix}/change.diff", diff.encode())

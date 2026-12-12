@@ -10,7 +10,7 @@ from harness import report as campaign_report
 from harness import workspace
 from harness.cli import main
 from harness.config import GPU_DOLLARS_PER_SECOND
-from harness.records import attempts, spend
+from harness.records import attempts
 
 SPY = '''import os, sys
 inside, outside = map(int, open("/proc/self/uid_map").read().split()[:2])  # the user on the machine, also offline
@@ -71,7 +71,8 @@ def test_scratch_runs_return_their_output_and_the_session_goes_on(campaign, tmp_
 
     (record,) = attempts(campaign.store, "fake")
     assert "scratch" not in campaign.store.get(f"attempts/fake/{record['id']}/change.diff").decode()
-    state, spent = campaign.state, [entry for entry in spend(campaign.store) if entry["what"][0].startswith("scratch/")]
+    spent = [json.loads(campaign.store.get(key)) for key in campaign.store.keys("spend/")]
+    state, spent = campaign.state, [entry for entry in spent if entry["what"][0].startswith("scratch/")]
     assert state["scratch_runs"] == 7 and len(spent) == 7 and state["scratch_seconds"] >= 2
     assert state["scratch_dollars"] == pytest.approx(sum(entry["dollars"] for entry in spent))
     assert state["gpu_dollars"] == pytest.approx(state["scratch_dollars"])  # the evaluations here cost nothing

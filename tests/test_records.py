@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from harness.records import attempts, load_state, record_spend, spend, write_attempt
+from harness.records import attempts, load_state, record_spend, write_attempt
 from harness.store import LocalStore
 
 
@@ -15,8 +15,8 @@ def test_attempts_and_spend_are_read_back(tmp_path):
     assert store.get("attempts/fake/a1/change.diff") == b"--- a\n+++ b\n"
     record_spend(store, "B200", 100.0, 0.17, ["attempts/fake/a1"])
     record_spend(store, "B200", 1.0, 0.01, ["scratch/fake/s1"])  # in the same second
-    assert sum(entry["dollars"] for entry in spend(store)) == pytest.approx(0.18)
-    assert spend(store, since="9999") == []
+    spent = [json.loads(store.get(key)) for key in store.keys("spend/")]
+    assert sum(entry["dollars"] for entry in spent) == pytest.approx(0.18)
 
 
 def test_a_state_that_counts_iterations_reads_as_sessions():
