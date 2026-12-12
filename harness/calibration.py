@@ -42,7 +42,6 @@ from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import DEFAULT, practice_cases
 from harness.compare import MAX_DIFFERENCE, Limits, StepLimits, within
 from harness.evaluation import base_job, read_result
-from harness.gpu.evaluate import original_key
 from harness.store import open_store
 from harness.verdict import Rule, arm_outcomes, decide, times_of
 
@@ -85,7 +84,7 @@ def build(target: str, entry: dict, workdir: Path, store, originals: str, worklo
         stored = folder / entry["stored_originals"]
         stored.mkdir(parents=True)
         for case in practice_cases(target, workload):
-            output = np.load(io.BytesIO(store.get(original_key(originals, case))))
+            output = np.load(io.BytesIO(store.get(keys.original(originals, case))))
             given = "|".join(map(str, [case.prompt, case.seed, *case.params.values()]))
             suffix, data = load_target(target, option).output_file(output)
             (stored / f"{hashlib.sha256(given.encode()).hexdigest()}.{suffix}").write_bytes(data)

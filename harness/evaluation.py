@@ -25,7 +25,7 @@ def base_job(target: str, gpu: str, option: str = "", workload: str = DEFAULT) -
     starting code and one set of the target's options (``harness.adapter.option_text``; none for the default run). The cases are those of
     ``workload`` (``harness.workload``), and the originals of every workload share one prefix. The job holds the
     shares of the kinds when they differ; with none, each kind counts the same."""
-    originals = f"originals/{target}/{gpu_type(gpu)[0]}/{code_hash(starting_code(target))}" + (f"/{option}" if option else "")
+    originals = keys.originals(target, gpu_type(gpu)[0], code_hash(starting_code(target)), option)
     weights = shares(target, workload)
     return {"target": target, "gpu": gpu, "hidden_cases": hidden_key(target, workload),
             "originals": originals} | ({"option": option} if option else {}) | (
