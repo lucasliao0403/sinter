@@ -55,7 +55,7 @@ A job is a JSON object:
                    ``harness.compare``, only a case with an output outside the tight limits is checked; without,
                    every case is. A checked case gets:
                    - the step check: ``steps`` steps of the case, each from the original's stored state, each
-                     compared with the original's next state (see ``harness.gpu.evaluate.step_error``);
+                     compared with the original's next state (see ``harness.gpu.steps.step_error``);
                    - the decode check: the decode of the original's final state, compared with the original output;
                    - the loop check, on ``loop_cases`` cases drawn after the last output among the checked cases that
                      rule B can still pass: the arm's own output compared with the decode of the chain of its own single
