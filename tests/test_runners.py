@@ -17,7 +17,8 @@ from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_t
 from harness.errors import HarnessError
 from harness.gpu import arm as arm_module
 from harness.gpu.arm import UNPRIVILEGED, Arm, offline, unreadable, unreadable_message
-from harness.runners import RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume
+from harness.runners import (RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, Runner, StoreReader, harness_tar,
+                             scratch_volume)
 
 
 class FakeBox:
@@ -62,6 +63,15 @@ def modal(monkeypatch):
         return made_runner
 
     return SimpleNamespace(module=module, made=made, runner=runner)
+
+
+def test_every_runner_has_what_the_harness_needs_of_a_runner(tmp_path, modal):
+    needed = {name for name in vars(Runner) if not name.startswith("_")} | set(Runner.__annotations__)
+    assert {"warm", "shared", "store", "gpu", "price", "run", "scratch", "python", "drop_scratch"} <= needed
+    for made in (LocalRunner(str(tmp_path)), modal.runner(), StoreReader("store", "L40S")):
+        assert all(hasattr(made, name) for name in needed), type(made)
+    with pytest.raises(HarnessError):  # a command that only reads the store runs nothing
+        StoreReader("store", "L40S").run([])
 
 
 def test_a_modal_prefix_starts_the_name_of_the_app_and_of_every_volume(modal, monkeypatch):
@@ -307,6 +317,9 @@ def test_a_run_stopped_by_the_time_limit_of_its_sandbox_says_so_after_its_log(tm
     runner = modal.runner(str(tmp_path / "store"), runtime={}, timeout_s=30)
     log = runner.run([{"arms": {"best": str(tmp_path / "code")}, "out": "attempts/fake/1"}]).log
     assert log.startswith("loaded\ncase 3\n") and "time limit of 30 s" in log and made[0].ended
+    settings = made[0].settings  # the GPU, the weights read-only and the store's keys
+    assert settings["gpu"] == "L40S" and settings["volumes"]["/weights"].read_only
+    assert settings["secrets"] == [{key: "x" for key in AWS_KEYS}] and settings["env"] == {"WEIGHTS_DIR": "/weights"}
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="only root runs the code under test as another user")

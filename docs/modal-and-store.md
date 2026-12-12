@@ -2,7 +2,7 @@
 
 ## Where a campaign runs
 
-`--host` sets where the campaign loop and the agent run, and `--modal` where the GPU runs go. A later host is one more function in `harness/hosts.py`.
+`--host` sets where the campaign loop and the agent run, and `--modal` where the GPU runs go. A later host is one more `Host` in `HOSTS` of `harness/hosts.py`.
 
 | `--host` | Campaign loop and agent | Evaluations and scratch runs |
 | --- | --- | --- |

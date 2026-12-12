@@ -5,7 +5,7 @@
 
 The CPU sandbox runs the image of the target's GPU box, without the GPU. On every host an evaluation runs where the
 runner puts it: on the host itself, or with ``--modal`` in a fresh Modal GPU sandbox. The CPU sandbox has no GPU, so
-there a target with a GPU runtime runs on Modal. A new host is one more function in ``HOSTS``.
+there a target with a GPU runtime runs on Modal. A new host is one more ``Host`` in ``HOSTS``.
 
 In the CPU sandbox the harness runs as root and holds the keys. The agent runs as the user ``agent``, which owns only
 its workspace. ``harness/agent.py`` makes that separation.
@@ -15,6 +15,8 @@ import os
 import re
 import shlex
 import tomllib
+from dataclasses import dataclass
+from typing import Callable
 
 from harness import runtime
 from harness.config import AWS_KEYS, MODAL_APP, MODAL_PREFIX, ROOT, modal_name
@@ -107,4 +109,27 @@ def stop(campaign_id: str) -> bool:
     return True
 
 
-HOSTS = {"laptop": None, "modal-cpu": modal_cpu}  # the laptop needs no start: the command itself is the loop
+@dataclass(frozen=True)
+class Host:
+    """A place where the campaign loop and the agent run, by the name that the command line and the state use.
+
+    ``start`` starts the Modal sandbox that continues a campaign from the store, as ``modal_cpu`` does; None for this
+    machine, where the command itself is the loop. ``without_gpu``: the host runs the image of the target's GPU box
+    without the GPU, so that a target with a GPU runtime runs its GPU runs on Modal."""
+
+    name: str
+    start: Callable[[str, list[str], float, str], str] | None = None
+    without_gpu: bool = False
+
+    @property
+    def sandbox(self) -> bool:
+        """Whether the loop runs in a Modal sandbox, which ``find`` finds and ``stop`` ends. Its clock is UTC."""
+        return self.start is not None
+
+
+HOSTS = {host.name: host for host in (Host("laptop"), Host("modal-cpu", modal_cpu, without_gpu=True))}
+
+
+def of(state: dict) -> Host:
+    """The host of a campaign. A state with no host is of this machine."""
+    return HOSTS[state.get("host", "laptop")]

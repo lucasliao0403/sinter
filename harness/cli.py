@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Callable, NamedTuple
 
 from harness import calibration, cleanup, hosts, install, keys, machine, report, runtime, smoke
 from harness.adapter import load_target, names, option_text, starting_code
@@ -27,7 +27,7 @@ from harness.evaluation import (alternated, evaluation_job, limits, limits_file,
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
 from harness.records import attempts, load_state, new_id
-from harness.runners import LocalRunner, ModalRunner, Run, confirm
+from harness.runners import ModalRunner, Run, Runner, StoreReader, confirm, make_runner
 from harness.store import open_store
 from harness.verdict import decide, hidden_report, kind_table
 from harness.workload import DEFAULT, check
@@ -42,34 +42,32 @@ def store_argument(text: str) -> str:
     return text if text.startswith("s3://") else str(folder(text))
 
 
+def host(args) -> hosts.Host:
+    """The host of the command's campaign loop: --host, or this machine for a command without it."""
+    return hosts.HOSTS[getattr(args, "host", None) or "laptop"]
+
+
 def on_modal(args) -> bool:
-    """Whether the GPU runs of the command run on Modal: with --modal, and on the Modal CPU host, which has no GPU,
-    for a target that has a GPU runtime."""
-    return bool(args.modal or getattr(args, "host", None) == "modal-cpu" and args.target
-                and runtime.exists(args.target))
+    """Whether the GPU runs of the command run on Modal: with --modal, and on a host without a GPU, such as the Modal
+    CPU host, for a target that has a GPU runtime."""
+    return bool(args.modal or host(args).without_gpu and args.target and runtime.exists(args.target))
 
 
 def store_of(args) -> str:
     """The store of the command: --store, or the one that ``HARNESS_STORE`` names, or else the folder ``store`` in the
     machine's folder (``harness.machine``). A run on Modal, or in a Modal sandbox, needs a store that it reaches."""
-    remote = on_modal(args) or getattr(args, "host", None) == "modal-cpu"
+    remote = on_modal(args) or host(args).sandbox
     return args.store or store_uri(None if remote else machine.default_store())
 
 
-def runner(args):
-    if on_modal(args):
-        return ModalRunner(args.target, store_of(args), args.gpu)
-    local = LocalRunner(store_of(args), args.target, args.gpu)
-    local.check_readable([])  # before the warning: the check of the network of its own needs its Python too
-    if warning := isolation_warning(str(local.interpreter)):
+def runner(args) -> Runner:
+    made = make_runner(args.target, store_of(args), args.gpu, modal=on_modal(args))
+    if isinstance(made, ModalRunner):
+        return made
+    made.check_readable([])  # before the warning: the check of the network of its own needs its Python too
+    if warning := isolation_warning(str(made.interpreter)):
         print(warning, flush=True)
-    return local
-
-
-def reader(args) -> SimpleNamespace:
-    """What a campaign needs of a runner when the command runs nothing: the store and the GPU name. It works on a
-    machine without the campaign's GPUs."""
-    return SimpleNamespace(store=store_of(args), gpu=args.gpu)
+    return made
 
 
 def paid(args, gpu: str, caps: dict | None = None) -> None:
@@ -254,13 +252,13 @@ def status(args) -> None:
     print(f"{'stopped: ' + state['stopped'] if state['stopped'] else 'not stopped'}; saved {state['saved']}")
     if pending_stop(store, state):
         print("A stop is requested: the session in progress ends, then the final measurement runs.")
-    if state["host"] == "modal-cpu":
+    if hosts.of(state).sandbox:
         sandbox = hosts.find(state["id"])
         code = sandbox and sandbox.poll()
         print("sandbox: " + ("none" if sandbox is None else "running" if code is None else f"ended with code {code}"))
         if not state["stopped"] and (sandbox is None or code is not None):
             print("The campaign is not running and has no stop reason. Continue it with: "
-                  f"sinter campaign --host modal-cpu --resume {state['id']}")
+                  f"sinter campaign --host {state['host']} --resume {state['id']}")
     print(f"attempts: {counts}; evaluations in a row with no kept change: {state['streak']} of "
           f"{caps['max_failures_in_a_row']}")
     print("; ".join(report.long_summary(state)))
@@ -279,7 +277,7 @@ def report_command(args) -> None:
 
 
 def smoke_command(args) -> None:
-    if args.host != "laptop":
+    if host(args).sandbox:
         confirm(None, args.yes, "the loop and the agent run in it")
     ok, text = smoke.run(args.host, args.store, args.model, projects=args.projects)
     print(text)
@@ -296,9 +294,9 @@ def stop(args) -> None:
 def request_stop(args) -> None:
     """Leaves a stop request in the store, where the campaign loop reads it, on this machine or in a sandbox."""
     state = stored_state(args, args.campaign)
-    if state["host"] == "modal-cpu" and ((sandbox := hosts.find(state["id"])) is None or sandbox.poll() is not None):
+    if hosts.of(state).sandbox and ((sandbox := hosts.find(state["id"])) is None or sandbox.poll() is not None):
         raise SystemExit("No sandbox of this campaign is running, so no loop would read the request. Continue it with "
-                         f"a GPU cap below its spend to get the final measurement: sinter campaign --host modal-cpu "
+                         f"a GPU cap below its spend to get the final measurement: sinter campaign --host {state['host']} "
                          f"--resume {state['id']} --gpu-dollars <dollars>")
     request = {"id": new_id(), "created": time.time()}
     open_store(store_of(args)).put(keys.stop(state["id"]), json.dumps(request).encode())
@@ -369,7 +367,7 @@ def start_on_host(args) -> None:
     # The person was asked here; the sandbox has no terminal. The stored state holds the rest of the command.
     passed = ["--yes", "--store", store_of(args)] + (["--modal"] if on_modal(args) else []) \
         + (["--max-sessions", str(args.max_sessions)] if args.max_sessions is not None else [])
-    sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
+    sandbox = host(args).start(state["id"], passed, state["caps"]["hours"], state["target"])
     print(f"campaign {state['id']} runs in the sandbox {sandbox}. This machine can go offline.")
     print(f"sinter status --campaign {state['id']}\nsinter stop --campaign {state['id']}")
 
@@ -378,7 +376,7 @@ def campaign(args) -> None:
     if (args.resume or args.folder) and (args.option or args.workload or args.start_from):
         raise SystemExit("A campaign keeps the options, the workload and the code it started with: --option, "
                          "--workload and --start-from go only with a new campaign.")
-    if args.host != "laptop":
+    if host(args).sandbox:
         return start_on_host(args)
     if args.resume:
         state = stored_state(args, args.resume)
@@ -429,12 +427,12 @@ def export(args) -> None:
     if args.campaign:
         stored_state(args, args.campaign)
         with tempfile.TemporaryDirectory() as parent:
-            current = Campaign.restore(Path(parent) / args.campaign, reader(args))
+            current = Campaign.restore(Path(parent) / args.campaign, StoreReader(store_of(args), args.gpu))
             branch = export_branch(current.state, current.workspace)
     elif args.folder:
         state = json.loads((args.folder / "state.json").read_text())
         args.target, args.gpu = state["target"], state["gpu"]
-        current = Campaign(args.folder, reader(args))
+        current = Campaign(args.folder, StoreReader(store_of(args), args.gpu))
         branch = export_branch(current.state, current.workspace)
     else:
         raise SystemExit("Give --campaign or --folder.")
@@ -442,14 +440,10 @@ def export(args) -> None:
     print(evidence(current.state, current.store))
 
 
-@entry
-def main(argv: list[str] | None = None) -> None:
-    load_env()
-    parser = argparse.ArgumentParser(prog="sinter", description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    # The flags that several commands share: each command takes those it reads, and the others keep their default.
-    shared = {
+def shared_flags() -> dict:
+    """The flags that several commands share, by their name in the parsed arguments: each command takes those it
+    reads, and the others keep their default."""
+    return {
         "target": (["--target"], {"choices": names(), "help": "the model; a command that names a campaign reads it "
                                                               "from the campaign"}),
         "gpu": (["--gpu"], {"help": "with --modal, the Modal GPU type, with a count for several, such as B200:8; the "
@@ -479,23 +473,16 @@ def main(argv: list[str] | None = None) -> None:
             "help": "load the best and the candidate side by side and time them in turns; the default loads one "
                     "version at a time, for a GPU that is too small for two. A campaign keeps it"}),
     }
-    run = ("target", "gpu", "modal", "store", "option", "workload", "kinds", "groups", "release_memory", "yes")
 
-    def command(name, function, text, flags, target=True):
-        sub = commands.add_parser(name, help=text, description=text)
-        sub.set_defaults(function=function, **{dest: None for dest in shared if dest not in flags})
-        for dest in flags:
-            flag_names, settings = shared[dest]
-            sub.add_argument(*flag_names, **settings, **({"required": target} if dest == "target" else {}))
-        return sub
 
-    command("setup", setup, "install the GPU Python of the target on this machine, from its runtime.json, and "
-                            "download its weights", ("target", "option"))
-    command("weights", weights, "download the weights of the target to this machine, or with --modal to the Modal "
-                                "volume", ("target", "option", "modal", "yes"))
-    command("originals", originals, "make the original outputs", run).add_argument("--repeats", type=int, default=2)
-    sub = command("calibrate", calibrate, "run the calibration candidates and print the allowed difference and the "
-                                          "step limits", run + ("two_arms",))
+RUN = ("target", "gpu", "modal", "store", "option", "workload", "kinds", "groups", "release_memory", "yes")
+
+
+def originals_flags(sub) -> None:
+    sub.add_argument("--repeats", type=int, default=2)
+
+
+def calibrate_flags(sub) -> None:
     sub.add_argument("--arms-per-job", type=int, default=2, help="with --two-arms: the current best plus this many "
                                                                  "candidates, less one")
     sub.add_argument("--only", help="candidate names, separated by commas")
@@ -506,15 +493,19 @@ def main(argv: list[str] | None = None) -> None:
                                                           "step limits when rule B separates the candidates")
     sub.add_argument("--write-steps", action="store_true", help="write only the step limits, derived against the "
                                                                 "tight limits that limits.json holds, and keep those")
-    sub = command("profile", profile, "profile the starting code, or the folder given with --candidate", run)
+
+
+def profile_flags(sub) -> None:
     sub.add_argument("--candidate", type=folder, help="a folder of inference code")
     sub.add_argument("--load", action="store_true", help="profile the load of the model, and not an output")
-    sub = command("submit", submit, "evaluate one candidate and print the verdict", run + ("two_arms",))
+
+
+def submit_flags(sub) -> None:
     sub.add_argument("--candidate", required=True, type=folder, help="a folder of inference code")
     sub.add_argument("--best", type=folder, help="the folder of the current best; the default is the starting code")
-    sub = command("campaign", campaign, "start a campaign of the agent, or continue one",
-                  ("target", "gpu", "modal", "store", "option", "workload", "release_memory", "two_arms", "yes"),
-                  target=False)
+
+
+def campaign_flags(sub) -> None:
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop",
                      help="where the campaign loop and the agent run")
     sub.add_argument("--folder", type=folder, help="continue the campaign in this folder")
@@ -534,33 +525,96 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_argument("--effort", help="the effort of the agent, such as medium; the default is AGENT_EFFORT in "
                                       "harness/config.py")
     sub.add_argument("--max-sessions", type=int, help="stop after this many sessions, with no final measurement")
-    command("status", status, "the state, the attempts and the cost of a campaign", ("store",)).add_argument(
-        "--campaign", metavar="ID", required=True)
-    sub = command("report", report_command, "what happened in a campaign: outcomes, times, costs and tests",
-                  ("store",))
+
+
+def campaign_id_flag(sub) -> None:
     sub.add_argument("--campaign", metavar="ID", required=True)
+
+
+def report_flags(sub) -> None:
+    campaign_id_flag(sub)
     sub.add_argument("--compare", metavar="ID", help="a second campaign, to compare the final bests")
-    sub = command("smoke", smoke_command, "one session on the fake target with the real agent: PASS or FAIL",
-                  ("store", "yes"))
+
+
+def smoke_flags(sub) -> None:
     sub.add_argument("--host", choices=list(hosts.HOSTS), default="laptop", help="where the loop and the agent run")
     sub.add_argument("--model", help="the model of the agent; the default is AGENT_MODEL in harness/config.py")
     sub.add_argument("--projects", action="store_true", help="a strategy session and then a step of a project that "
                                                              "ends in a checkpoint, instead of one session")
-    sub = command("stop", stop, "end the sandbox of a campaign", ("store",))
-    sub.add_argument("--campaign", metavar="ID", required=True)
+
+
+def stop_flags(sub) -> None:
+    campaign_id_flag(sub)
     sub.add_argument("--finish", action="store_true", help="end the session in progress as at the time limit, save, "
                                                            "and run the final measurement")
-    sub = command("export", export, "put the kept commits of a campaign on a branch of this repository",
-                  ("store",))
+
+
+def export_flags(sub) -> None:
     sub.add_argument("--campaign", metavar="ID", help="the campaign, read from the store")
     sub.add_argument("--folder", type=folder, help="the folder of the campaign on this machine")
-    sub = command("cleanup", cleanup_command, "delete the Modal volumes of the harness that are no longer needed: "
-                                              "scratch homes of campaigns that are not running, practice originals "
-                                              "of an earlier starting code", ("store",))
-    sub.add_argument("--yes", "-y", action="store_true", help="delete without asking")
-    args = parser.parse_args(argv)
-    args.function(args)
 
+
+def cleanup_flags(sub) -> None:
+    sub.add_argument("--yes", "-y", action="store_true", help="delete without asking")
+
+
+class Command(NamedTuple):
+    function: Callable  # runs the command with the parsed arguments
+    text: str  # the help
+    shared: tuple[str, ...]  # the names of the shared flags that it takes
+    flags: Callable | None = None  # adds its own flags
+    target_required: bool = True  # whether --target is required, when it takes --target
+
+
+COMMANDS = {
+    "setup": Command(setup, "install the GPU Python of the target on this machine, from its runtime.json, and "
+                            "download its weights", ("target", "option")),
+    "weights": Command(weights, "download the weights of the target to this machine, or with --modal to the Modal "
+                                "volume", ("target", "option", "modal", "yes")),
+    "originals": Command(originals, "make the original outputs", RUN, originals_flags),
+    "calibrate": Command(calibrate, "run the calibration candidates and print the allowed difference and the step "
+                                    "limits", RUN + ("two_arms",), calibrate_flags),
+    "profile": Command(profile, "profile the starting code, or the folder given with --candidate", RUN, profile_flags),
+    "submit": Command(submit, "evaluate one candidate and print the verdict", RUN + ("two_arms",), submit_flags),
+    "campaign": Command(campaign, "start a campaign of the agent, or continue one",
+                        ("target", "gpu", "modal", "store", "option", "workload", "release_memory", "two_arms", "yes"),
+                        campaign_flags, target_required=False),
+    "status": Command(status, "the state, the attempts and the cost of a campaign", ("store",), campaign_id_flag),
+    "report": Command(report_command, "what happened in a campaign: outcomes, times, costs and tests", ("store",),
+                      report_flags),
+    "smoke": Command(smoke_command, "one session on the fake target with the real agent: PASS or FAIL",
+                     ("store", "yes"), smoke_flags),
+    "stop": Command(stop, "end the sandbox of a campaign", ("store",), stop_flags),
+    "export": Command(export, "put the kept commits of a campaign on a branch of this repository", ("store",),
+                      export_flags),
+    "cleanup": Command(cleanup_command, "delete the Modal volumes of the harness that are no longer needed: scratch "
+                                        "homes of campaigns that are not running, practice originals of an earlier "
+                                        "starting code", ("store",), cleanup_flags),
+}
+
+
+def parser() -> argparse.ArgumentParser:
+    made = argparse.ArgumentParser(prog="sinter", description=__doc__,
+                                   formatter_class=argparse.RawDescriptionHelpFormatter)
+    subparsers = made.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    shared = shared_flags()
+    for name, command in COMMANDS.items():
+        sub = subparsers.add_parser(name, help=command.text, description=command.text)
+        sub.set_defaults(function=command.function, **{dest: None for dest in shared if dest not in command.shared})
+        for dest in command.shared:
+            flag_names, settings = shared[dest]
+            sub.add_argument(*flag_names, **settings,
+                             **({"required": command.target_required} if dest == "target" else {}))
+        if command.flags:
+            command.flags(sub)
+    return made
+
+
+@entry
+def main(argv: list[str] | None = None) -> None:
+    load_env()
+    args = parser().parse_args(argv)
+    args.function(args)
 
 if __name__ == "__main__":
     main()

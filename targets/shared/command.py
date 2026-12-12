@@ -15,7 +15,7 @@ from harness.cases import GROUPS, Case, dumps, loads
 from harness.config import load_env, store_uri
 from harness.errors import entry
 from harness.machine import default_store
-from harness.runners import LocalRunner, ModalRunner, confirm
+from harness.runners import confirm, make_runner
 from harness.workload import DEFAULT, hidden_key
 from harness.store import open_store
 
@@ -117,6 +117,6 @@ def token_counts(target: str, script: str, prompts: list[str], modal: bool, toke
     """The token count of each of ``prompts``, which ``script`` prints as JSON on its last line. It runs in the
     target's Python, in a paid Modal CPU sandbox with ``modal`` and else on this machine, with ``files`` and the
     prompts in prompts.json, and takes ``tokenizer`` and the path of prompts.json as its arguments."""
-    runner = ModalRunner(target, "") if modal else LocalRunner("", target)
+    runner = make_runner(target, "", modal=modal)
     out = runner.python(script, (files or {}) | {"prompts.json": json.dumps(prompts)}, tokenizer, "{job}/prompts.json")
     return json.loads(out.strip().splitlines()[-1])

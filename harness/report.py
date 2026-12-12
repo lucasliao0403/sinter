@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from harness import backends, keys
+from harness import backends, hosts, keys
 from harness.records import load_state, spend
 from harness.verdict import arms, geomean, kind_table, measured
 
@@ -38,7 +38,7 @@ def host_seconds(state: dict, text: str) -> float:
     """A time that the campaign's host wrote in its local time, as seconds since the epoch. Only records and states
     with no ``created_at`` or ``saved_at`` need it."""
     parsed = time.strptime(text, "%Y-%m-%d %H:%M:%S")
-    return calendar.timegm(parsed) if state.get("host") == "modal-cpu" else time.mktime(parsed)  # the sandbox is UTC
+    return calendar.timegm(parsed) if hosts.of(state).sandbox else time.mktime(parsed)  # a sandbox is UTC
 
 
 def saved_at(state: dict) -> float:

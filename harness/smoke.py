@@ -34,7 +34,7 @@ WAIT_S = 1800  # how long the command waits for the sandbox
 def store_for(host: str) -> str:
     """A store of its own: the prefix ``harness-smoke`` of the store's bucket when the sandbox must reach it, else a
     fresh folder."""
-    if host == "modal-cpu":
+    if hosts.HOSTS[host].sandbox:
         if not (uri := store_uri()).startswith("s3://"):
             raise HarnessError(f"smoke --host modal-cpu needs a store on S3; the store is {uri}.")
         return f"s3://{uri.removeprefix('s3://').partition('/')[0]}/harness-smoke"
@@ -97,14 +97,14 @@ def run(host: str, store_uri: str | None = None, model: str | None = None,
                                   dict(CAPS), message=PROJECT_MESSAGE if projects else MESSAGE, host=host)
         current.state["strategy_due"] = projects
         current.save()
-        if host == "laptop":
+        if not (start := hosts.HOSTS[host].start):
             for _ in range(sessions):
                 current.session(model, arguments)
             printed = ""
         else:
             current.backup()
             passed = ["--store", store_uri, "--max-sessions", str(sessions)] + (["--model", model] if model else [])
-            hosts.HOSTS[host](current.state["id"], passed, CAPS["hours"], "fake")
+            start(current.state["id"], passed, CAPS["hours"], "fake")
             printed = wait(current.state["id"])
     ok, reason, session = verdict(open_store(store_uri), current.state["id"], projects)
     lines = [f"{'PASS' if ok else 'FAIL'}: {reason}", f"campaign {current.state['id']} in {store_uri}"]

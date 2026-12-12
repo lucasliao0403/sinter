@@ -26,6 +26,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from harness import machine, practice, runtime
 from harness.adapter import TARGETS, load_target
@@ -46,6 +47,38 @@ class Run:
     seconds: float
     dollars: float
     log: str
+
+
+class Runner(Protocol):
+    """What the harness needs of a place where GPU runs and the agent's scripts run: ``LocalRunner``, ``ModalRunner``
+    and ``StoreReader``."""
+
+    warm: bool  # whether a script can run in a warm session of its campaign, which lasts between scripts
+    shared: bool  # whether the GPU runs take turns on the GPUs of one machine
+    store: str  # the store that the jobs write to
+    gpu: str  # the GPU name of the runs, or "cpu"
+
+    @property
+    def price(self) -> float:
+        """Dollars per second of a run."""
+
+    def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
+        """Runs jobs of ``harness.gpu.evaluate``."""
+
+    def scratch(self, request: dict, turn: machine.Turn = machine.Turn()) -> tuple[dict, Run]:
+        """Runs a script of the agent (``harness.gpu.scratch``). Returns its result and the paid run."""
+
+    def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
+               gpu: bool = False) -> str:
+        """Runs a Python script with ``files`` next to it. Returns what it printed."""
+
+    def drop_scratch(self, campaign: str) -> None:
+        """Removes what the scripts of a campaign that has ended kept."""
+
+
+def make_runner(target: str | None, store: str, gpu: str | None = None, modal: bool = False) -> Runner:
+    """The runner of ``target``: on Modal with ``modal``, else on this machine."""
+    return ModalRunner(target, store, gpu) if modal else LocalRunner(store, target, gpu)
 
 
 def confirm(gpu: str | None, yes: bool, more: str | None = None) -> None:
@@ -85,6 +118,13 @@ def practice_volume(originals: str) -> str:
 
 
 PRACTICE_KEYS = "keys.json"  # in the practice volume: the keys that it holds, written after them
+WEIGHTS_WAIT_S = 900  # how long a download waits for the weights volume to show the files that it wrote
+VOLUME_POLL_S = 10  # between two looks at the weights volume
+# How long past its time limit the harness waits for a sandbox of GPU runs to end. The limit of the sandbox counts from
+# its start, which can come long after it was asked for.
+START_WAIT_S = 1800
+# The time of a script's sandbox past the script's own limit, to unpack its code and restore and save the home.
+SCRIPT_GRACE_S = 600
 
 # The folder of the campaign's scripts, with their home folder and the code that they run from (``kept`` of
 # ``harness.gpu.scratch``), is on the sandbox's own disk, and the volume keeps it as one archive. Tools such as ninja
@@ -329,6 +369,30 @@ class LocalRunner:
         shutil.rmtree(self.home(campaign).parent, ignore_errors=True)
 
 
+class StoreReader:
+    """The runner of a command that runs nothing and only reads the store. It works on a machine without the GPUs of
+    ``gpu``."""
+
+    warm = shared = False
+    price = 0.0
+
+    def __init__(self, store: str, gpu: str):
+        self.store, self.gpu = store, gpu
+
+    def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
+        raise HarnessError("This command only reads the store and runs no job.")
+
+    def scratch(self, request: dict, turn: machine.Turn = machine.Turn()) -> tuple[dict, Run]:
+        raise HarnessError("This command only reads the store and runs no script.")
+
+    def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
+               gpu: bool = False) -> str:
+        raise HarnessError("This command only reads the store and runs no script.")
+
+    def drop_scratch(self, campaign: str) -> None:
+        raise HarnessError("This command only reads the store and removes nothing.")
+
+
 def tar_bytes(folder: Path, keep=lambda path: True) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
@@ -363,6 +427,25 @@ class ModalRunner:
     def image(self):
         return runtime.gpu_image(self.target)
 
+    def sandbox(self, *command: str, timeout: int, gpu: bool = False, weights: bool = False, store_keys: bool = False,
+                volumes: dict | None = None, **settings):
+        """A Modal sandbox in the app of the harness with the target's image, which runs ``command`` when given.
+        ``gpu``: the runner's GPU and the target's CPU request; without one, Modal promises a sandbox an eighth of a
+        core, and loading and the harness's own work slow down when the host is busy. ``weights``: the weights volume
+        read-only at /weights, before ``volumes``. ``store_keys``: the store's keys as a secret. ``settings`` go to
+        ``modal.Sandbox.create``."""
+        import modal
+
+        if weights:
+            volumes = {"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only()} | (volumes or {})
+        if volumes is not None:
+            settings["volumes"] = volumes
+        if gpu:
+            settings |= {"gpu": self.gpu, "cpu": runtime.read(self.target).get("cpu")}
+        if store_keys:
+            settings["secrets"] = [modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})]
+        return modal.Sandbox.create(*command, app=modal_app(), image=self.image(), timeout=timeout, **settings)
+
     def download_weights(self, option: str = "") -> None:
         """Puts the weight files of the target on the weights volume. It runs on a CPU.
 
@@ -374,8 +457,8 @@ class ModalRunner:
         weights = load_target(self.target, option).weights(runtime.read(self.target)["weights"])
         token = {"HF_TOKEN": os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
         volume = modal.Volume.from_name(modal_name(WEIGHTS_VOLUME), create_if_missing=True)
-        sandbox = modal.Sandbox.create(app=modal_app(), image=self.image(), timeout=3600, volumes={"/weights": volume},
-                                       secrets=[modal.Secret.from_dict(token)] if token else [])
+        sandbox = self.sandbox(timeout=3600, volumes={"/weights": volume},
+                               secrets=[modal.Secret.from_dict(token)] if token else [])
         try:
             process = sandbox.exec("bash", "-c", 'python -c "$0" "$@" 2>&1 | tail -5 && sync /weights && du -sh "$3"',
                                    runtime.DOWNLOAD, weights["repo"], json.dumps(weights["files"]),
@@ -389,13 +472,13 @@ class ModalRunner:
         # The weights volume is of Modal's first version, which commits what a sandbox wrote after the sandbox ends.
         wanted = {f"{weights['folder']}/{line.rsplit(' ', 1)[0]}": int(line.rsplit(" ", 1)[1])
                   for line in made.splitlines()}
-        for _ in range(90):
+        for _ in range(WEIGHTS_WAIT_S // VOLUME_POLL_S):
             shown = {entry.path: entry.size for entry in volume.listdir(weights["folder"], recursive=True)}
             if not (missing := [path for path, size in wanted.items() if shown.get(path) != size]):
                 return
-            time.sleep(10)
-        raise HarnessError(f"after 15 minutes the weights volume still lacks {len(missing)} files, such as "
-                           f"{missing[0]}")
+            time.sleep(VOLUME_POLL_S)
+        raise HarnessError(f"after {WEIGHTS_WAIT_S // 60} minutes the weights volume still lacks {len(missing)} files, "
+                           f"such as {missing[0]}")
 
     def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
                gpu: bool = False) -> str:
@@ -405,12 +488,7 @@ class ModalRunner:
         ``files`` are written to /job/ first, so that their text is in no log. A name may hold folders. In
         ``arguments``, ``{weights}`` and ``{job}`` stand for the folders of the weights and of the files.
         """
-        import modal
-
-        on_gpu = {"gpu": self.gpu, "cpu": runtime.read(self.target).get("cpu")} if gpu else {}
-        sandbox = modal.Sandbox.create(
-            app=modal_app(), image=self.image(), timeout=timeout_s,
-            volumes={"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only()}, **on_gpu)
+        sandbox = self.sandbox(timeout=timeout_s, gpu=gpu, weights=True)
         try:
             sandbox.filesystem.make_directory("/job")
             for name, text in ({"script.py": script} | files).items():
@@ -426,8 +504,6 @@ class ModalRunner:
     def run(self, jobs: list[dict], turn: machine.Turn = machine.Turn()) -> Run:
         """Runs the jobs in one sandbox. The sandbox ends when the jobs end, also when this machine is offline. It
         waits for no other run, so ``turn`` has no use."""
-        import modal
-
         folders = sorted({folder for job in jobs for folder in job["arms"].values()})
         remote = {folder: f"/job/code/{index}" for index, folder in enumerate(folders)}
         jobs = [job | {"store": self.store, "arms": {name: remote[folder] for name, folder in job["arms"].items()}}
@@ -436,16 +512,9 @@ class ModalRunner:
                  "tar -xf /job/harness.tar -C /job/harness"]
         steps += [f"mkdir -p {path} && tar -xf {path}.tar -C {path}" for path in remote.values()]
         steps += ["cd /job/harness", "python -m harness.gpu.evaluate /job/jobs.json 2>&1"]
-        app = modal_app()
-        secret = modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})
-        volume = modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only()
         start = time.time()
-        # Without a CPU request, Modal promises a sandbox an eighth of a core, and loading and the harness's own work
-        # slow down when the host is busy.
-        sandbox = modal.Sandbox.create("bash", "-c", " && ".join(steps), app=app, image=self.image(), gpu=self.gpu,
-                                       cpu=runtime.read(self.target).get("cpu"),
-                                       volumes={"/weights": volume}, secrets=[secret], timeout=self.timeout_s,
-                                       env={"WEIGHTS_DIR": "/weights"})
+        sandbox = self.sandbox("bash", "-c", " && ".join(steps), timeout=self.timeout_s, gpu=True, weights=True,
+                               store_keys=True, env={"WEIGHTS_DIR": "/weights"})
         log = ""
         try:
             files = sandbox.filesystem
@@ -455,8 +524,7 @@ class ModalRunner:
                 files.write_bytes(tar_bytes(Path(folder)), f"{path}.tar")
             files.write_text(json.dumps(jobs), "/job/jobs.json")
             files.write_text("", "/job/ready")
-            # The limit of the sandbox counts from its start, which can come long after it was asked for.
-            while time.time() - start < self.timeout_s + 1800:
+            while time.time() - start < self.timeout_s + START_WAIT_S:
                 try:  # a lost connection is not the end of the run: the results go to the store
                     if (code := sandbox.poll()) is not None:
                         log = sandbox.stdout.read()
@@ -537,14 +605,10 @@ class ModalRunner:
     def fill_practice(self, volume, originals: str, wanted: list[str]) -> None:
         """Copies the practice keys from the store to the volume, in a CPU sandbox with the store's keys. The
         scratch sandbox, which runs the agent's script, never gets them."""
-        import modal
-
         command = (f"mkdir -p /job/harness && tar -xf /job/harness.tar -C /job/harness && cd /job/harness && "
                    f"python -m harness.practice {shlex.quote(self.store)} {self.target} {shlex.quote(originals)} "
                    f"/practice && cp /job/{PRACTICE_KEYS} /practice/{PRACTICE_KEYS} && sync /practice")
-        secret = modal.Secret.from_dict({key: os.environ[key] for key in AWS_KEYS})
-        sandbox = modal.Sandbox.create(app=modal_app(), image=self.image(),
-                                       timeout=1800, volumes={"/practice": volume}, secrets=[secret])
+        sandbox = self.sandbox(timeout=1800, volumes={"/practice": volume}, store_keys=True)
         try:
             sandbox.filesystem.make_directory("/job")
             sandbox.filesystem.write_bytes(harness_tar(self.target), "/job/harness.tar")
@@ -562,12 +626,10 @@ class ModalRunner:
         import modal
 
         kept = modal.Volume.from_name(scratch_volume(campaign), create_if_missing=True, version=2)
-        volumes = {"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only(), "/scratch/kept": kept}
-        volumes |= {"/practice": volume.read_only()} if volume is not None else {}
-        box = modal.Sandbox.create(app=modal_app(), image=self.image(),
-                                   gpu=self.gpu, cpu=runtime.read(self.target).get("cpu"), timeout=3600,
-                                   idle_timeout=60,  # in case the harness is gone
-                                   volumes=volumes, env={"WEIGHTS_DIR": "/weights"}, block_network=True)
+        volumes = {"/scratch/kept": kept} | ({"/practice": volume.read_only()} if volume is not None else {})
+        box = self.sandbox(timeout=3600, gpu=True, weights=True, volumes=volumes,
+                           idle_timeout=60,  # in case the harness is gone
+                           env={"WEIGHTS_DIR": "/weights"}, block_network=True)
         box.filesystem.make_directory("/scratch/run")
         box.filesystem.write_bytes(harness_tar(self.target), "/scratch/harness.tar")
         return box
@@ -583,7 +645,7 @@ class ModalRunner:
         box.filesystem.write_text(json.dumps(remote), f"{path}/request.json")
         process = box.exec("bash", "-c", " && ".join([*unpack, RESTORE_HOME]) + " && cd /scratch/harness && "
                            f"python -m harness.gpu.scratch {path}/request.json; {SAVE_HOME}",
-                           timeout=int(request["seconds"]) + 600)
+                           timeout=int(request["seconds"]) + SCRIPT_GRACE_S)
         lines = process.stdout.read().strip().splitlines()
         process.wait()
         if not lines:

@@ -7,7 +7,7 @@ import re
 import textwrap
 from collections import Counter
 
-from harness import kb, runtime, strategy
+from harness import hosts, kb, runtime, strategy
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, Target, load_target
 from harness.workload import DEFAULT, definition, practice_cases, shares
@@ -396,13 +396,14 @@ def kernel_tools(target: str) -> str:
 def machine(state: dict) -> str:
     """The rule on what this machine has of the GPU box, ending in a new line; empty when there is nothing to say."""
     has = runtime.exists(state["target"])
-    if state.get("host") == "modal-cpu" and has:
+    host = hosts.of(state)
+    if host.without_gpu and has:
         site = f"/usr/local/lib/python{runtime.read(state['target'])['python']}/site-packages"
         return textwrap.fill(f"- This machine runs the image of the GPU box, without its GPU. Here `python` imports "
                              f"the packages above, their source is in `{site}`, and the kernel tools of the image run, "
                              "for example `nvcc` and `g++`. Code that needs a GPU fails here. The file tools reach only "
                              "this folder, and the shell reaches that source too.", 118, subsequent_indent="  ") + "\n"
-    if state.get("host", "laptop") != "laptop":
+    if host.sandbox:
         return ""
     if has and (python := gpu_python(state["target"])):
         site = python.parent.parent / "lib" / f"python{runtime.read(state['target'])['python']}" / "site-packages"
