@@ -167,8 +167,12 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
     assert campaign.store.exists("campaigns/fake-1/sessions/001.transcript.jsonl")
 
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "elsewhere")
-    main(["campaign", "--resume", "fake-1", "--store", store, "--max-sessions", "0"])
+    passes = campaign.state["timed_passes"]
+    monkeypatch.setattr("harness.records.TIMED_PASSES", passes + 1)  # a shell with other runs per case
+    main(["campaign", "--resume", "fake-1", "--store", store, "--max-sessions", "0", "--effort", "low"])
     other = Campaign(tmp_path / "elsewhere" / "fake-1", campaign.runner)
+    assert (other.state["model"], other.state["effort"]) == (claude.AGENT_MODEL["claude"], "low")
+    assert other.state["timed_passes"] == passes
     assert other.state["best"] == campaign.state["best"] == workspace.head(other.workspace)
     assert workspace.is_clean(other.workspace) and (other.workspace / ".harness" / "bin" / "test").exists()
     assert (other.workspace / ".harness" / "bench.py").read_text().startswith('"""')
@@ -516,7 +520,8 @@ def test_a_campaign_stops_when_the_agent_cannot_start(campaign, monkeypatch):
     session = campaign.session
     refused = [sys.executable, "-c", f"print({json.dumps(json.dumps(REFUSED))})"]
     campaign.session = lambda model, effort=None: session(model, arguments=refused)
-    assert campaign.run("claude-fable-5-2[1m]") == (
+    campaign.state["model"] = "claude-fable-5-2[1m]"
+    assert campaign.run() == (
         "the agent's first session failed before it reached model claude-fable-5-2[1m]: There's an issue with the selected model "
         "(claude-fable-5-2[1m]). It may not exist or you may not have access to it. Run --model to pick a different "
         "model. Check the agent's login, or pass --model to choose another model")

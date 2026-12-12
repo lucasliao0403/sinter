@@ -25,7 +25,7 @@ from harness import agent, backends, kb, strategy, workspace
 from harness.adapter import load_target
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
-from harness.config import (AGENT_MODEL, GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, ROUNDS,
+from harness.config import (AGENT_EFFORT, AGENT_MODEL, GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, ROUNDS,
                             SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, gpu_type)
 from harness.machine import Turn
 from harness.evaluation import alternated, base_job, evaluation_job, limits, read_result, times_key
@@ -202,8 +202,10 @@ class Campaign:
     @classmethod
     def create(cls, folder: Path, target: str, runner, caps: dict, message: str = "",
                host: str = "laptop", start: str = "", option: str = "", workload: str = DEFAULT,
-               release_memory: bool = False, two_arms: bool = False) -> "Campaign":
-        """``start`` holds patches to the starting code. With them, the first best is the code that they give. With
+               release_memory: bool = False, two_arms: bool = False, model: str | None = None,
+               effort: str | None = None) -> "Campaign":
+        """``model`` and ``effort`` are those of the agent, by default the backend's. ``start`` holds patches to the
+        starting code. With them, the first best is the code that they give. With
         ``release_memory``, every GPU run of the campaign returns cached GPU memory after each output. With
         ``two_arms``, a test loads the best and the candidate side by side and times them in turns; else it loads the
         candidate alone and compares its times with stored times of the best."""
@@ -217,7 +219,8 @@ class Campaign:
                  "sessions": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
                  "message": message, "seconds": 0.0, "stopped": None, "saved": None, "host": host,
                  "strategy_due": bool(start), "strategy_sessions": [], "strategies": [], "projects": [],
-                 "quick_repeats": QUICK_REPEATS, "timed_passes": TIMED_PASSES} \
+                 "quick_repeats": QUICK_REPEATS, "timed_passes": TIMED_PASSES,
+                 "model": model or AGENT_MODEL[backends.DEFAULT], "effort": effort or AGENT_EFFORT[backends.DEFAULT]} \
             | ({"option": option} if option else {}) | ({"workload": workload} if workload != DEFAULT else {}) \
             | ({"release_memory": True} if release_memory else {}) | ({"two_arms": True} if two_arms else {})
         (folder / "state.json").write_text(json.dumps(state, indent=1))
@@ -1307,8 +1310,10 @@ class Campaign:
             return "" if listed else STRATEGY_NUDGE
         return "" if self.records or self.open_project() else NUDGE
 
-    def run(self, model: str | None = None, max_sessions: int | None = None, effort: str | None = None) -> str:
-        """Runs sessions until a cap stops the campaign. Returns the reason."""
+    def run(self, max_sessions: int | None = None) -> str:
+        """Runs sessions until a cap stops the campaign, with the model and the effort of the campaign. A state stored
+        before it held them runs at the backend's. Returns the reason."""
+        model, effort = self.state.get("model"), self.state.get("effort")
         done, self.state["stopped"], wait = 0, None, False
         while not (reason := self.stop_reason()):
             if max_sessions is not None and done >= max_sessions:

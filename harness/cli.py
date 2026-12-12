@@ -340,7 +340,8 @@ def new_campaign(args, parent: Path) -> Campaign:
     paid(args, run_on.gpu, caps)
     return Campaign.create(parent / f"{args.target}-{new_id()}", args.target, run_on, caps,
                            message=args.message or "", host=args.host, start=start, option=target_option(args),
-                           workload=workload(args), release_memory=args.release_memory, two_arms=args.two_arms)
+                           workload=workload(args), release_memory=args.release_memory, two_arms=args.two_arms,
+                           model=args.model, effort=args.effort)
 
 
 def start_on_host(args) -> None:
@@ -387,15 +388,16 @@ def campaign(args) -> None:
             paid(args, current.runner.gpu, current.state["caps"] | given_caps(args))
     if args.folder or args.resume:
         current.state["caps"] |= given_caps(args)
-        if args.message is not None:
-            current.state["message"] = args.message
+        for name in ("message", "model", "effort"):
+            if getattr(args, name) is not None:
+                current.state[name] = getattr(args, name)
         if args.release_memory:
             current.state["release_memory"] = True
         if args.two_arms:
             current.state["two_arms"] = True
         current.save()
     print(f"campaign {current.state['id']} in {current.folder}", flush=True)
-    reason = current.run(args.model, args.max_sessions, args.effort)
+    reason = current.run(args.max_sessions)
     print(f"stopped: {reason}")
     if args.max_sessions is None:
         current.finish()
