@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 
@@ -17,7 +18,7 @@ def test_attempts_and_spend_are_read_back(tmp_path):
     record_spend(store, "B200", 100.0, 0.17, ["attempts/fake/a1"])
     record_spend(store, "B200", 1.0, 0.01, ["scratch/fake/s1"])  # in the same second
     assert sum(entry["dollars"] for entry in spend(store)) == pytest.approx(0.18)
-    assert spend(store, since="9999") == []
+    assert spend(store, since=time.time() + 3600) == []
 
 
 def test_a_state_that_counts_iterations_reads_as_sessions():

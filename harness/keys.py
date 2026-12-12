@@ -14,12 +14,17 @@
   originals/<target>/<gpu type>/<code hash>[/<options>]/
     <case>-<digest>.npy                 the original output of a case
     states/<case>-<digest>/<index>.npy  its state before each single step, and chain.json
+  times/<target>/<gpu type>/<workload>/<options>/<code hash>/<run id>.json
+                                        the stored times of one version of the code (``harness.verdict.times_of``)
+  spend/<name>.json                     one paid run (``harness.records``)
 """
 
 import hashlib
 import json
 
 from harness.cases import Case
+
+SPEND = "spend/"
 
 
 def campaign(campaign_id: str) -> str:
@@ -111,3 +116,13 @@ def original_state(prefix: str, case: Case, index: int | str) -> str:
     final state, and the index "chain" holds the number of steps; it is written after the states. Like the original
     output, the key changes when the case changes."""
     return original_states(prefix, case) + f"{index}." + ("json" if index == "chain" else "npy")
+
+
+def times(target: str, gpu_type: str, workload: str, option: str, code_hash: str, run_id: str) -> str:
+    """The stored times of one version of the code, measured by the run ``run_id``. ``option`` is "default" for a
+    run with no options."""
+    return f"times/{target}/{gpu_type}/{workload}/{option}/{code_hash}/{run_id}.json"
+
+
+def spend(name: str) -> str:
+    return f"{SPEND}{name}.json"

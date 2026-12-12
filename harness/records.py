@@ -32,16 +32,22 @@ def load_state(text: str | bytes) -> dict:
     return {"quick_repeats": QUICK_REPEATS, "timed_passes": TIMED_PASSES} | state
 
 
+def stamp(seconds: float | None = None) -> str:
+    """A time in the form of the spend keys: UTC to the second, so that the keys sort by time."""
+    return time.strftime("%Y%m%d-%H%M%S", time.gmtime(seconds))
+
+
 def record_spend(store, gpu: str, seconds: float, dollars: float, what: list[str]) -> None:
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    entry = {"time": stamp, "gpu": gpu, "seconds": seconds, "dollars": dollars, "what": what}
-    store.put(f"spend/{stamp}-{gpu}-{secrets.token_hex(2)}.json", json.dumps(entry).encode())
+    now = stamp()
+    entry = {"time": now, "gpu": gpu, "seconds": seconds, "dollars": dollars, "what": what}
+    store.put(keys.spend(f"{now}-{gpu}-{secrets.token_hex(2)}"), json.dumps(entry).encode())
 
 
-def spend(store, since: str = "") -> list[dict]:
-    """Every paid run at or after ``since``, a time in the form of the keys."""
-    entries = [json.loads(store.get(key)) for key in store.keys("spend/")]
-    return [entry for entry in entries if entry["time"] >= since]
+def spend(store, since: float = 0.0, reads=map) -> list[dict]:
+    """Every paid run recorded in the second of ``since``, seconds since the epoch, or later. ``reads`` maps a
+    function over the keys, for example in threads."""
+    found = [key for key in store.keys(keys.SPEND) if key.removeprefix(keys.SPEND) >= stamp(since)]
+    return list(reads(lambda key: json.loads(store.get(key)), found))
 
 
 def write_attempt(store, record: dict, diff: str) -> None:

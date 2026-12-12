@@ -94,7 +94,7 @@ def test_scratch_refuses_when_the_gpu_budget_is_used(campaign, tmp_path, priced)
     (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
     text, code = campaign.answer({"command": "scratch", "arguments": ["scratch/probe.py"]})
     assert code == 1 and text.startswith("The GPU budget is used, so the campaign is ending")
-    assert campaign.store.keys("spend/") == []
+    assert campaign.store.keys(keys.SPEND) == []
 
 
 def test_the_scripts_folder_is_ignored_by_git(campaign):

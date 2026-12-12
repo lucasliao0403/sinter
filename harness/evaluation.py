@@ -49,8 +49,8 @@ def evaluation_job(target: str, gpu: str, out: str, best: Path | None, candidate
 def times_key(job: dict, code: Path, source: str) -> str:
     """Where the stored times of one version of the code go (``harness.verdict.times_of``): by its target, GPU type,
     workload, options and code hash, and the id of the run that measured them."""
-    return (f"times/{job['target']}/{gpu_type(job['gpu'])[0]}/{job.get('workload', DEFAULT)}/"
-            f"{job.get('option') or 'default'}/{code_hash(code)}/{source}.json")
+    return keys.times(job["target"], gpu_type(job["gpu"])[0], job.get("workload", DEFAULT),
+                      job.get("option") or "default", code_hash(code), source)
 
 
 def alternated(run, job: dict, best: Path, candidate: Path, rounds: int, store_uri: str) -> tuple[dict, list]:

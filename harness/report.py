@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from harness import backends, keys
-from harness.records import load_state
+from harness.records import load_state, spend
 from harness.verdict import arms, kind_table, measured
 
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that sessions start
@@ -76,17 +76,16 @@ def load(store, campaign_id: str) -> dict:
     state = load_state(store.get(keys.state(campaign_id)))
     target, read = state["target"], lambda key: json.loads(store.get(key))
     with ThreadPoolExecutor(THREADS) as pool:
-        listed = list(pool.map(store.keys, [keys.session(campaign_id), "spend/", keys.run("scratch", target),
+        spent = pool.submit(spend, store, state["created"], pool.map)  # it reads in the other threads
+        listed = list(pool.map(store.keys, [keys.session(campaign_id), keys.run("scratch", target),
                                             *(keys.run(kind, target) for kind in RUNS)]))
         sessions = [key for key in listed[0] if re.fullmatch(r".*/\d+\.json", key)]
-        since = time.strftime("%Y%m%d-%H%M%S", time.gmtime(state["created"]))  # spend keys are in UTC
-        spent = [key for key in listed[1] if key.split("/")[-1] >= since]
-        scripts = [key for key in listed[2] if key == keys.result(keys.run(*keys.run_of(key)))]
-        files = [key for listing in listed[3:] for key in listing
+        scripts = [key for key in listed[1] if key == keys.result(keys.run(*keys.run_of(key)))]
+        files = [key for listing in listed[2:] for key in listing
                  if key in (keys.result(out := keys.run(*keys.run_of(key))), keys.record(out))]
         outcome_of = backends.get().outcome_of
         outcomes = list(pool.map(lambda key: outcome_of(store.get(key).decode(errors="replace")), sessions))
-        entries = list(pool.map(read, spent))
+        entries = spent.result()
         found = dict(zip(files, pool.map(read, files)))
         scratch = [result for result in pool.map(read, scripts) if result.get("campaign") == campaign_id]
     by_out = {}
