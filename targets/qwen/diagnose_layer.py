@@ -36,13 +36,14 @@ HERE = Path(__file__).resolve().parent
 def launch(gpu: str | None, layer: int, yes: bool) -> None:
     sys.path.insert(0, str(HERE.parents[1]))
     from harness.config import load_env
-    from harness.runners import ModalRunner, confirm, runtime
+    from harness import runtime
+    from harness.runners import ModalRunner, confirm
 
     load_env()
     code = HERE / "code" / "qwen"
     files = {f"qwen/{path.relative_to(code)}": path.read_text() for path in code.rglob("*")
              if path.is_file() and "__pycache__" not in path.parts}
-    folder = f"/weights/{runtime('qwen')['weights']['folder']}"
+    folder = f"/weights/{runtime.read('qwen')['weights']['folder']}"
     runner = ModalRunner("qwen", "", gpu=gpu)
     confirm(runner.gpu, yes)
     print(f"running on {runner.gpu}; the output comes when the script ends")

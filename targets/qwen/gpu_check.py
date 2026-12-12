@@ -37,7 +37,8 @@ def launch(gpu: str | None, yes: bool) -> None:
     """Runs this script on a Modal GPU with the weights, and prints what it printed."""
     sys.path.insert(0, str(HERE.parents[1]))
     from harness.config import load_env
-    from harness.runners import ModalRunner, confirm, runtime
+    from harness import runtime
+    from harness.runners import ModalRunner, confirm
     from targets.qwen.make_cases import KINDS
 
     load_env()
@@ -45,7 +46,7 @@ def launch(gpu: str | None, yes: bool) -> None:
     files = {f"qwen/{path.relative_to(code)}": path.read_text() for path in code.rglob("*")
              if path.is_file() and "__pycache__" not in path.parts}
     files["kinds.json"] = json.dumps(KINDS)
-    folder = f"/weights/{runtime('qwen')['weights']['folder']}"
+    folder = f"/weights/{runtime.read('qwen')['weights']['folder']}"
     runner = ModalRunner("qwen", "", gpu=gpu)
     confirm(runner.gpu, yes)
     print(f"running on {runner.gpu}; the output comes when the script ends")

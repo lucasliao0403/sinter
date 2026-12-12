@@ -16,48 +16,7 @@ from harness import hosts
 from harness.config import AWS_KEYS, GPU_DOLLARS_PER_SECOND, MODAL_PREFIX, gpu_type
 from harness.gpu import arm as arm_module
 from harness.gpu.arm import UNPRIVILEGED, Arm, offline, unreadable, unreadable_message
-from harness.runners import (RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume,
-                             tool_commands)
-
-
-def test_the_kernel_tools_install_next_to_the_pinned_packages():
-    commands = tool_commands({"pip": ["ninja==1.13.2", "cuda-toolkit[nvcc]==13.0.2"], "cuda": "cu13"})
-    install = next(command for command in commands if command.startswith("pip install"))
-    assert "-c /opt/pinned.txt" in install and "'cuda-toolkit[nvcc]==13.0.2'" in install
-    # The build fails when a package that was there before has another version after.
-    assert commands.index(install) < next(index for index, command in enumerate(commands) if "/opt/tools.txt" in
-                                          command and command.startswith("python"))
-    assert any("/usr/local/cuda" in command and "cu13" in command for command in commands)
-
-
-def test_the_cuda_runtime_is_linked_whatever_its_major_version(tmp_path):
-    cuda = tmp_path / "cuda"
-    (tmp_path / "wheel" / "lib").mkdir(parents=True)
-    for name in ("libcudart.so.12", "libcudart.so.12.8.90"):
-        (tmp_path / "wheel" / "lib" / name).write_text(name)
-    command, = [command for command in tool_commands({"pip": [], "cuda": "cu12"}) if "libcudart" in command]
-    command = command.replace("/usr/local/cuda", str(cuda))
-    subprocess.run(["bash", "-c", f"ln -s {tmp_path / 'wheel'} {cuda} && {command}"], check=True)
-    assert (cuda / "lib64" / "libcudart.so").read_text() == "libcudart.so.12"
-
-
-def test_the_commands_of_the_kernel_tools_run_last_for_the_debian_of_the_modal_image():
-    tools = {"pip": ["ninja==1.13.2"], "cuda": "cu13", "commands": ["apt-get install -y x", "wget repos/{distro}/k"]}
-    assert tool_commands(tools)[-2:] == ["apt-get install -y x", "wget repos/debian12/k"]
-    assert tool_commands(tools, distro="ubuntu2204")[-1] == "wget repos/ubuntu2204/k"
-
-
-@pytest.mark.parametrize("runtime", sorted(TARGETS.glob("*/runtime.json")), ids=lambda path: path.parent.name)
-def test_every_package_of_a_gpu_image_but_boto3_is_pinned_and_the_kernel_tools_are_there(runtime):
-    settings = json.loads(runtime.read_text())
-    assert all("==" in package for package in settings["pip"] if package != "boto3")
-    tools = settings["kernel_tools"]
-    assert all("==" in package for package in tools["pip"])
-    names = " ".join(tools["pip"])
-    for wanted in ("nvcc", "ninja", "nvidia-cutlass-dsl", "flash-attn-4", "quack-kernels"):
-        assert wanted in names
-    assert "g++" in tools["apt"]
-    assert not any("debian12" in command for command in tools["commands"])  # the system's own repository: {distro}
+from harness.runners import RESTORE_HOME, SAVE_HOME, LocalRunner, ModalRunner, harness_tar, scratch_volume
 
 
 class FakeBox:
@@ -95,7 +54,7 @@ def test_a_modal_prefix_starts_the_name_of_the_app_and_of_every_volume(tmp_path,
     monkeypatch.setenv(MODAL_PREFIX, "me-")
     runner = ModalRunner("fake", "store", gpu="L40S")
     monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
+    monkeypatch.setattr("harness.runtime.read", lambda target: {})
     runner.open_box("fake-1").terminate()
     settings = made[0].settings
     assert settings["app"] == "me-inference-testing"
@@ -107,7 +66,7 @@ def test_each_script_has_a_sandbox_of_its_own_with_the_campaigns_home_and_no_net
     monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
     runner = ModalRunner("fake", "store", gpu="L40S")
     monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})  # the fake target has no image
+    monkeypatch.setattr("harness.runtime.read", lambda target: {})  # the fake target has no image
     (tmp_path / "try.py").write_text("print(1)\n")
     request = {"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "best": str(tmp_path),
                "script": "try.py", "arguments": [], "seconds": 30}
@@ -134,7 +93,7 @@ def test_a_sandbox_that_fails_is_ended_and_paid(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
     runner = ModalRunner("fake", "store", gpu="L40S")
     monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})  # the fake target has no image
+    monkeypatch.setattr("harness.runtime.read", lambda target: {})  # the fake target has no image
     monkeypatch.setattr(runner, "run_in_box", lambda box, request: 1 / 0)
     result, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path)})
     assert "ZeroDivisionError" in result["harness_error"] and made[0].ended and paid.seconds > 0
@@ -145,7 +104,7 @@ def test_several_gpus_in_one_sandbox_are_paid_each(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
     runner = ModalRunner("fake", "store", gpu="B200:8")
     monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})  # the fake target has no image
+    monkeypatch.setattr("harness.runtime.read", lambda target: {})  # the fake target has no image
     monkeypatch.setattr(runner, "run_in_box", lambda box, request: {})
     _, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path)})
     assert made[0].settings["gpu"] == "B200:8" and paid.gpu == "B200:8"
@@ -180,7 +139,7 @@ def test_weights_download_at_the_pinned_revision_and_return_once_the_volume_show
     monkeypatch.setitem(sys.modules, "modal", modal)
     monkeypatch.setattr("harness.runners.time.sleep", lambda seconds: None)
     monkeypatch.delenv("HF_TOKEN", raising=False)
-    monkeypatch.setattr("harness.runners.runtime",
+    monkeypatch.setattr("harness.runtime.read",
                         lambda target: {"weights": {"repo": "maker/model", "files": ["vae/*"], "folder": "model",
                                                     "revision": "abc123"}})
     runner = ModalRunner("fake", "store", gpu="L40S")
@@ -195,7 +154,7 @@ def test_weights_download_at_the_pinned_revision_and_return_once_the_volume_show
 def test_a_python_script_runs_on_a_cpu_or_on_the_runners_gpu(monkeypatch):
     made = []
     monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {"cpu": 8})
+    monkeypatch.setattr("harness.runtime.read", lambda target: {"cpu": 8})
     runner = ModalRunner("fake", "", gpu="H100")
     monkeypatch.setattr(runner, "image", lambda: "image")
     runner.python("print(1)", {"pkg/a.py": "x = 1"})
@@ -359,7 +318,7 @@ def test_a_run_stopped_by_the_time_limit_of_its_sandbox_says_so_after_its_log(tm
     monkeypatch.setitem(sys.modules, "modal", modal)
     for key in AWS_KEYS:
         monkeypatch.setenv(key, "x")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
+    monkeypatch.setattr("harness.runtime.read", lambda target: {})
     runner = ModalRunner("fake", str(tmp_path / "store"), gpu="L40S", timeout_s=30)
     monkeypatch.setattr(runner, "image", lambda: "image")
     log = runner.run([{"arms": {"best": str(tmp_path / "code")}, "out": "attempts/fake/1"}]).log

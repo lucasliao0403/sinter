@@ -38,11 +38,12 @@ def launch(gpu: str | None, yes: bool) -> None:
     """Runs this script on a Modal GPU with the weights, and prints what it printed."""
     sys.path.insert(0, str(HERE.parents[1]))
     from harness.config import load_env
-    from harness.runners import ModalRunner, confirm, runtime
+    from harness import runtime
+    from harness.runners import ModalRunner, confirm
 
     load_env()
     code = {f"ergo/{path.name}": path.read_text() for path in (HERE / "code" / "ergo").glob("*.py")}
-    folder = f"/weights/{runtime('ergo')['weights']['folder']}"
+    folder = f"/weights/{runtime.read('ergo')['weights']['folder']}"
     runner = ModalRunner("ergo", "", gpu=gpu)
     confirm(runner.gpu, yes)
     print(f"running on {runner.gpu}; the output comes when the script ends")

@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness import machine, practice
+from harness import machine, practice, runtime
 from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
 from harness.gpu import scratch
@@ -85,12 +85,6 @@ def practice_volume(originals: str) -> str:
 
 PRACTICE_KEYS = "keys.json"  # in the practice volume: the keys that it holds, written after them
 
-# Downloads the weight files: the repository, the file patterns as JSON, the folder, and the revision or "".
-DOWNLOAD = ("from huggingface_hub import snapshot_download; import sys, json; "
-            "print(snapshot_download(sys.argv[1], allow_patterns=json.loads(sys.argv[2]), local_dir=sys.argv[3], "
-            "revision=sys.argv[4] or None))")
-
-
 # The folder of the campaign's scripts, with their home folder and the code that they run from (``kept`` of
 # ``harness.gpu.scratch``), is on the sandbox's own disk, and the volume keeps it as one archive. Tools such as ninja
 # compare the times of files to the nanosecond, and the volume changes the time of a file a little after it is
@@ -110,61 +104,6 @@ def filled(arguments: tuple[str, ...], weights: str, job: str) -> list[str]:
     """The arguments of a script of ``python``, with the folders of the runner in place of ``{weights}`` and
     ``{job}``."""
     return [argument.replace("{weights}", weights).replace("{job}", job) for argument in arguments]
-
-
-def runtime(target: str) -> dict:
-    return json.loads((TARGETS / target / "runtime.json").read_text())
-
-
-# Fails the image build when installing the kernel tools changed the version of any package that was there before.
-SAME_PACKAGES = ("import sys; before, after = (set(open(name).read().split()) for name in sys.argv[1:]); "
-                 "sys.exit(f'the kernel tools changed {sorted(before - after)}' if before - after else 0)")
-
-
-DISTRO = "debian12"  # the system of the Modal image (debian_slim), as NVIDIA's package repositories name it
-
-
-def for_distro(commands: list[str], distro: str) -> list[str]:
-    """The commands of the kernel tools for one system: ``{distro}`` becomes its name in NVIDIA's package
-    repositories, such as debian12 or ubuntu2204."""
-    return [command.replace("{distro}", distro) for command in commands]
-
-
-def tool_commands(tools: dict, folder: str = "/opt", cuda_home: str = "/usr/local/cuda",
-                  distro: str = DISTRO) -> list[str]:
-    """The commands that install the kernel tools of a runtime next to its pinned packages, with the lists of
-    packages in ``folder``.
-
-    Every package that is installed already is a constraint, so pip installs only packages that are new. The CUDA
-    toolkit of the pip wheels (``nvidia/<cuda>``, for example ``nvidia/cu13``) becomes ``cuda_home``, where
-    ``torch.utils.cpp_extension`` looks for ``nvcc`` and the headers, and ``libcudart.so`` links to the CUDA runtime
-    that it holds, of any major version. The runtime's own ``commands`` run last, for tools that pip does not have,
-    for the system ``distro`` (``for_distro``).
-    """
-    packages = " ".join(shlex.quote(package) for package in tools["pip"])
-    cuda = f"$(python -c 'import nvidia, os; print(os.path.join(nvidia.__path__[0], \"{tools['cuda']}\"))')"
-    pinned, made = shlex.quote(f"{folder}/pinned.txt"), shlex.quote(f"{folder}/tools.txt")
-    home = shlex.quote(cuda_home)
-    return [f"pip freeze --all > {pinned}",
-            f"pip install --no-cache-dir -c {pinned} {packages}",
-            f"pip freeze --all > {made}",
-            f"python -c {shlex.quote(SAME_PACKAGES)} {pinned} {made}",
-            f"ln -s {cuda} {home}",
-            f"ln -s lib {home}/lib64 && "
-            f"ln -s \"$(cd {home}/lib && ls libcudart.so.* | head -1)\" {home}/lib/libcudart.so",
-            *for_distro(tools.get("commands", []), distro)]
-
-
-def gpu_image(target: str):
-    """The image of the GPU box of a target: its pinned packages, and its kernel tools in layers on top."""
-    import modal
-
-    settings = runtime(target)
-    image = modal.Image.debian_slim(python_version=settings["python"]).pip_install(
-        *settings["pip"], extra_index_url=settings.get("extra_index_url"))
-    if tools := settings.get("kernel_tools"):  # layers on top, so the layer of the pinned packages stays as it is
-        image = image.apt_install(*tools["apt"]).run_commands(*tool_commands(tools))
-    return image
 
 
 class LocalRunner:
@@ -413,7 +352,7 @@ class ModalRunner:
 
     def __init__(self, target: str, store: str, gpu: str | None = None, timeout_s: int = 1800):
         self.target, self.store, self.timeout_s = target, store, timeout_s
-        self.gpu = gpu or runtime(target)["gpu"]
+        self.gpu = gpu or runtime.read(target)["gpu"]
         self.practiced = set()  # the practice volumes that this runner has found complete
 
     @property
@@ -421,7 +360,7 @@ class ModalRunner:
         return dollars_per_second(self.gpu)
 
     def image(self):
-        return gpu_image(self.target)
+        return runtime.gpu_image(self.target)
 
     def download_weights(self, option: str = "") -> None:
         """Puts the weight files of the target on the weights volume. It runs on a CPU.
@@ -431,14 +370,14 @@ class ModalRunner:
         when it is set, for a gated repository. The target's options can ask for other files (``Target.weights``)."""
         import modal
 
-        weights = load_target(self.target, option).weights(runtime(self.target)["weights"])
+        weights = load_target(self.target, option).weights(runtime.read(self.target)["weights"])
         token = {"HF_TOKEN": os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
         volume = modal.Volume.from_name(modal_name(WEIGHTS_VOLUME), create_if_missing=True)
         sandbox = modal.Sandbox.create(app=modal_app(), image=self.image(), timeout=3600, volumes={"/weights": volume},
                                        secrets=[modal.Secret.from_dict(token)] if token else [])
         try:
             process = sandbox.exec("bash", "-c", 'python -c "$0" "$@" 2>&1 | tail -5 && sync /weights && du -sh "$3"',
-                                   DOWNLOAD, weights["repo"], json.dumps(weights["files"]),
+                                   runtime.DOWNLOAD, weights["repo"], json.dumps(weights["files"]),
                                    f"/weights/{weights['folder']}", weights.get("revision", ""))
             print("".join(process.stdout))
             process.wait()
@@ -466,7 +405,7 @@ class ModalRunner:
         """
         import modal
 
-        on_gpu = {"gpu": self.gpu, "cpu": runtime(self.target).get("cpu")} if gpu else {}
+        on_gpu = {"gpu": self.gpu, "cpu": runtime.read(self.target).get("cpu")} if gpu else {}
         sandbox = modal.Sandbox.create(
             app=modal_app(), image=self.image(), timeout=timeout_s,
             volumes={"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only()}, **on_gpu)
@@ -502,7 +441,7 @@ class ModalRunner:
         # Without a CPU request, Modal promises a sandbox an eighth of a core, and loading and the harness's own work
         # slow down when the host is busy.
         sandbox = modal.Sandbox.create("bash", "-c", " && ".join(steps), app=app, image=self.image(), gpu=self.gpu,
-                                       cpu=runtime(self.target).get("cpu"),
+                                       cpu=runtime.read(self.target).get("cpu"),
                                        volumes={"/weights": volume}, secrets=[secret], timeout=self.timeout_s,
                                        env={"WEIGHTS_DIR": "/weights"})
         log = ""
@@ -624,7 +563,7 @@ class ModalRunner:
         volumes = {"/weights": modal.Volume.from_name(modal_name(WEIGHTS_VOLUME)).read_only(), "/scratch/kept": kept}
         volumes |= {"/practice": volume.read_only()} if volume is not None else {}
         box = modal.Sandbox.create(app=modal_app(), image=self.image(),
-                                   gpu=self.gpu, cpu=runtime(self.target).get("cpu"), timeout=3600,
+                                   gpu=self.gpu, cpu=runtime.read(self.target).get("cpu"), timeout=3600,
                                    idle_timeout=60,  # in case the harness is gone
                                    volumes=volumes, env={"WEIGHTS_DIR": "/weights"}, block_network=True)
         box.filesystem.make_directory("/scratch/run")

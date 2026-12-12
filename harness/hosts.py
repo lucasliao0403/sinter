@@ -19,7 +19,8 @@ import tomllib
 from harness.adapter import TARGETS
 from harness.config import AWS_KEYS, MODAL_APP, MODAL_PREFIX, ROOT, modal_name
 from harness.gpu.arm import CUDA_BIN
-from harness.runners import gpu_image, modal_app, tar_bytes
+from harness.runners import modal_app, tar_bytes
+from harness.runtime import gpu_image
 
 CLAUDE_CODE = "2.1.310"  # the flags in harness/backends/claude.py are those of this version
 LOGIN_SECRET = "claude-code"  # the Modal secret that holds CLAUDE_CODE_OAUTH_TOKEN
