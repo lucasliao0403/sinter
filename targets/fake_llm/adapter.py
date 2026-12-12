@@ -7,7 +7,6 @@ work that the model does, so a time is the same on every run and on every machin
 
 import io
 import math
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +32,6 @@ class Target(Base):
     SECONDS_PER_POSITION = 1e-5  # one hidden state of one position, computed once by one layer
 
     def load(self, code_dir: Path) -> None:
-        sys.path.insert(0, str(code_dir))
         import fakellm
 
         self.code, self.model = fakellm, fakellm.Model()

@@ -7,7 +7,6 @@ the code has it, and else with one ``generate`` for each seed. The single steps 
 and its state is the states of its images stacked.
 """
 
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +26,6 @@ class Target(Base):
     SECONDS_PER_PIXEL = 1e-7  # one pixel of one row computed once
 
     def load(self, code_dir: Path) -> None:
-        sys.path.insert(0, str(code_dir))
         import fakemodel
 
         self.model, self.pipeline = fakemodel, fakemodel.Pipeline()

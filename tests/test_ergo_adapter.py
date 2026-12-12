@@ -11,7 +11,7 @@ pytest.importorskip("torch")
 pytest.importorskip("safetensors")
 from test_ergo import TINY, tiny_checkpoint  # noqa: E402
 
-from harness.adapter import starting_code  # noqa: E402
+from harness.adapter import load_code, starting_code  # noqa: E402
 from harness.cases import Case  # noqa: E402
 from harness.workload import practice_cases  # noqa: E402
 from targets.ergo import adapter, workload  # noqa: E402
@@ -29,7 +29,7 @@ def target(tmp_path, monkeypatch):
     monkeypatch.setenv(llm.WEIGHTS_ENV, str(tmp_path))
     monkeypatch.setattr(workload.WORKLOAD, "text_ids", lambda: np.arange(1000) % TINY["vocab_size"])
     made = adapter.Target()
-    made.load(starting_code("ergo"))
+    load_code(made, starting_code("ergo"))
     return made
 
 
@@ -127,7 +127,7 @@ def test_a_selection_from_layer_0_or_1_gives_the_output_of_layers_2_and_3_fed_by
     default = target.generate(CASE)
     for option in ("layers=0-3", "layers=1-3"):
         chosen = load_target("ergo", option)
-        chosen.load(starting_code("ergo"))
+        load_code(chosen, starting_code("ergo"))
         assert chosen.layers == tuple(range(int(option[7]), 4))
         np.testing.assert_allclose(chosen.generate(CASE), default, rtol=1e-4, atol=1e-4)
     assert same_top_token("ergo", default, default) == 1.0

@@ -20,7 +20,6 @@ with its seed. The single steps of such a case run image by image, and its state
 """
 
 import os
-import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -72,7 +71,6 @@ class Target(Base):
         return [code_dir / "src"]
 
     def load(self, code_dir: Path) -> None:
-        sys.path.insert(0, str(code_dir / "src"))
         import torch
         from flux3.pipeline import Pipeline
 

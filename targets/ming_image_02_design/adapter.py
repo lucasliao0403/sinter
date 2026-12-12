@@ -22,7 +22,6 @@ with its seed. The single steps of such a case run image by image, and its state
 """
 
 import os
-import sys
 import time
 from pathlib import Path
 
@@ -46,7 +45,6 @@ class Target(Base):
     stages = ("condition", "denoise", "decode")
 
     def load(self, code_dir: Path) -> None:
-        sys.path.insert(0, str(code_dir))
         import torch
         from text_to_image import TextToImage
 

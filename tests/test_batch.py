@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 from conftest import base_job, edited
 
-from harness.adapter import load_target, seeds, starting_code
+from harness.adapter import load_code, load_target, seeds, starting_code
 from harness.cases import Case, dumps
 from harness.compare import difference, png
 from harness.gpu.evaluate import run_job
@@ -36,7 +36,7 @@ def test_a_batch_is_compared_image_by_image_and_saved_side_by_side():
 
 def test_a_case_of_two_images_makes_both_in_one_call_and_its_single_steps_chain_to_them(tmp_path, monkeypatch):
     target = load_target("fake")
-    target.load(starting_code("fake"))
+    load_code(target, starting_code("fake"))
     made = target.generate(PAIR)
     assert seeds(PAIR) == [12, 13] and made.shape == (2, 32, 64, 3)
     alone = [target.generate(Case("x", PAIR.prompt, seed, "hidden", "1", {"width": 64, "height": 32}))
@@ -48,7 +48,7 @@ def test_a_case_of_two_images_makes_both_in_one_call_and_its_single_steps_chain_
     assert np.array_equal(target.decode(PAIR, state), made)
     monkeypatch.delitem(sys.modules, "fakemodel")  # the second version of the code is a module of its own
     batched = load_target("fake")
-    batched.load(edited(tmp_path, "batched", *BATCHED))
+    load_code(batched, edited(tmp_path, "batched", *BATCHED))
     assert np.array_equal(batched.generate(PAIR), made) and batched.model.CALLS == [2]
 
 

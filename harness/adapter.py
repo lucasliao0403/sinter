@@ -16,6 +16,7 @@ keys and limits. A run with options has originals and limits of its own (``harne
 """
 
 import importlib
+import sys
 import time
 from pathlib import Path
 
@@ -53,7 +54,8 @@ class Target:
         return spec
 
     def load(self, code_dir: Path) -> None:
-        """Loads the weights with the inference code in ``code_dir``."""
+        """Loads the weights with the inference code in ``code_dir``, whose import paths (``import_paths``) the
+        harness has put first on ``sys.path`` (``load_code``)."""
         raise NotImplementedError
 
     def import_paths(self, code_dir: Path) -> list[Path]:
@@ -151,6 +153,12 @@ def load_target(name: str, option: str = "") -> Target:
     if option:
         target.configure(dict(pair.split("=", 1) for pair in option.split("&")))
     return target
+
+
+def load_code(target: Target, code_dir: Path) -> None:
+    """Loads ``target`` with the code in ``code_dir``, with the import paths of the code first on ``sys.path``."""
+    sys.path[:0] = [str(path) for path in target.import_paths(code_dir)]
+    target.load(code_dir)
 
 
 def option_text(name: str, given: list[str]) -> str:

@@ -12,7 +12,7 @@ pytest.importorskip("safetensors")
 pytest.importorskip("transformers", minversion="5.25.0")
 from test_qwen import TINY, reference  # noqa: E402
 
-from harness.adapter import load_target, starting_code  # noqa: E402
+from harness.adapter import load_code, load_target, starting_code  # noqa: E402
 from harness.cases import Case  # noqa: E402
 from targets.qwen import adapter, workload  # noqa: E402
 from targets.qwen.make_cases import KINDS  # noqa: E402
@@ -39,7 +39,7 @@ def tiny(weights, monkeypatch, option=""):
     monkeypatch.setattr(adapter.Target, "num_layers", 8)
     monkeypatch.setattr(adapter.Target, "layers", tuple(range(8)))
     made = load_target("qwen", option)
-    made.load(starting_code("qwen"))
+    load_code(made, starting_code("qwen"))
     return made
 
 
