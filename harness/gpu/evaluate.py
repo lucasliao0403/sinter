@@ -1054,6 +1054,7 @@ def run_locked(job: dict, workdir: Path) -> None:
     started = time.time()
     SPENT.clear()
     result = {"job": {key: value for key, value in job.items() if key != "store"}, "started": started}
+    stop = None  # a Ctrl-C or an exit, raised again once the result is written
     try:
         if job.get("gpu", "cpu") != "cpu":
             check_gpu(job)
@@ -1062,14 +1063,17 @@ def run_locked(job: dict, workdir: Path) -> None:
         result["arms"] = MODES[job["mode"]](job, store, workdir)
         cases = load_cases(job, store)
         result["cases"] = [{"id": c.id, "group": c.group, "kind": c.kind} | c.params for c in cases]
-    except BaseException:  # a harness failure is recorded too, so that the caller never waits for a missing file
+    except BaseException as error:  # any failure is recorded, so that the caller never waits for a missing file
         result["harness_error"] = traceback.format_exc()
+        stop = None if isinstance(error, Exception) else error
     if machine_root():  # a process that the code under test left behind, also one that left its process group
         end_all(UNPRIVILEGED)
     read_weights()
     result["seconds"] = time.time() - started
     result["harness_seconds"] = dict(SPENT)
     store.put(f"{job['out']}/result.json", json.dumps(result, indent=1).encode())
+    if stop is not None:
+        raise stop
 
 
 def main() -> None:

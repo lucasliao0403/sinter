@@ -102,6 +102,16 @@ def test_a_crash_is_a_recorded_result(store, tmp_path):
     assert b"broken on purpose" in store.get("attempt/logs/candidate.log")
 
 
+def test_a_job_stopped_by_ctrl_c_writes_its_result_and_stops(store, tmp_path, monkeypatch):
+    def interrupted(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(evaluate.MODES, "evaluate", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        result(store, tmp_path)
+    assert "KeyboardInterrupt" in json.loads(store.get("attempt/result.json"))["harness_error"]
+
+
 def test_practice_only_runs_no_hidden_case(store, tmp_path):
     arms = {"best": str(starting_code("fake")), "candidate": str(starting_code("fake"))}
     made = result(store, tmp_path, arms=arms, groups=["practice"])
