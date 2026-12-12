@@ -10,6 +10,9 @@ A job is a JSON object:
                    (``harness.machine.host``), or None when it cannot be read
   option           the options of the target (``harness.adapter.option_text``); none for the default run
   workload         the workload whose cases run (``harness.workload``); none for the default workload
+  shares           {kind: share}, the share of each kind in the workload (``harness.verdict.with_shares``); none
+                   when each kind counts the same
+  store            the store of the job (``harness.store.open_store``); none for the one that ``$HARNESS_STORE`` names
   arms             {name: folder of that arm's inference code}; "originals", "profile" and "load" use one arm. An
                    "evaluate" job may have one arm too: it times that arm alone
   groups           the case groups to run: "practice", "hidden" or both
