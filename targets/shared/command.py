@@ -21,14 +21,13 @@ from harness.store import open_store
 
 def main(target: str, draw, table, argv: list[str] | None = None, again: bool = False,
          modal: str | None = None, workloads: bool = False) -> None:
-    """``draw(groups, avoid=prompts)`` draws a case of each kind in each of ``groups``, with no hidden prompt among
-    ``prompts``, those of the practice cases the command keeps; ``choose`` picks such prompts. With ``workloads``,
-    ``draw(groups, workload, avoid=prompts)`` draws those of a workload, which the command then takes as
-    ``--workload``. ``table()`` is the table of the kinds, for README.md, and with ``workloads``
-    ``table(workload)``. ``again`` offers the command that draws new hidden cases in place of those in the store.
-    ``modal`` says what ``draw`` runs in the target's Python: ``draw`` then also gets ``modal``, true when it runs that
-    in a paid Modal CPU sandbox, with ``--modal``, and false on this machine. The command asks before a paid sandbox,
-    unless given ``--yes``."""
+    """``draw(groups, workload=name, modal=on_modal, avoid=prompts)`` draws a case of each kind of the workload
+    ``name`` in each of ``groups``, with no hidden prompt among ``prompts``, those of the practice cases the command
+    keeps; ``choose`` picks such prompts. With ``workloads`` the command takes ``--workload``, and else the workload is
+    the default one. ``table()`` is the table of the kinds, for README.md, and with ``workloads`` ``table(workload)``.
+    ``again`` offers the command that draws new hidden cases in place of those in the store. ``modal`` says what
+    ``draw`` runs in the target's Python, and offers ``--modal``: ``on_modal`` is true when ``draw`` runs that in a paid
+    Modal CPU sandbox, and false on this machine. The command asks before a paid sandbox, unless given ``--yes``."""
     parser = argparse.ArgumentParser(prog=f"python -m targets.{target}.make_cases")
     commands = ["table", "again"] if again else ["table"]
     parser.add_argument("command", nargs="?", choices=commands,
@@ -60,9 +59,8 @@ def main(target: str, draw, table, argv: list[str] | None = None, again: bool = 
     if on_modal:
         confirm(None, args.yes, modal)
     groups = ("hidden",) if keep else GROUPS
-    given = {"avoid": frozenset(case.prompt for case in practice if case.prompt)}
-    given |= {"modal": on_modal} if modal else {}
-    cases = practice + (draw(groups, workload, **given) if workloads else draw(groups, **given))
+    avoid = frozenset(case.prompt for case in practice if case.prompt)
+    cases = practice + draw(groups, workload=workload, modal=on_modal, avoid=avoid)
     check(cases)
     if not keep:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -131,7 +131,7 @@ def table(workload: str = DEFAULT) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    def drawn(groups, workload, modal, avoid):
+    def drawn(groups, *, workload, modal, avoid):
         return draw(lambda prompts: count_tokens(prompts, modal), groups, workload, avoid)
 
     command.main("flux3_klein", drawn, table, argv, modal="a sandbox counts the tokens of the prompts",

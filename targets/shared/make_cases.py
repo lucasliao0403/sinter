@@ -37,4 +37,5 @@ def table(kinds: list[Kind]) -> str:
 
 
 def main(target: str, kinds: list[Kind], argv: list[str] | None = None) -> None:
-    command.main(target, lambda groups, avoid: draw(kinds, groups), lambda: table(kinds), argv, again=True)  # no prompts
+    command.main(target, lambda groups, *, workload, modal, avoid: draw(kinds, groups), lambda: table(kinds), argv,
+                 again=True)  # one workload and no prompts
