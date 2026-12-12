@@ -14,8 +14,7 @@ from harness.adapter import TARGETS, Target, load_target
 from harness.workload import DEFAULT, definition, practice_cases, shares
 from harness.compare import Limits
 from harness.install import gpu_python
-from harness.config import (GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
-                            TIMED_PASSES, gpu_type)
+from harness.config import GRACE_S, SESSION_S, PROJECT_MISSES, SCRATCH_SECONDS, STEPS_PER_PROJECT, gpu_type
 from harness.verdict import Rule, look_z
 
 RECENT = 12
@@ -336,7 +335,8 @@ def fact_card(gpu: str) -> str:
     return found.group(1).strip() if found else f"The page of the {gpu} has no fact card."
 
 
-def standing(state: dict) -> str:
+def standing(state: dict, session_s: float) -> str:
+    """Where the campaign stands. ``session_s`` is the most that this session runs."""
     caps = state["caps"]
     lines = [f"- Session {state['sessions'] + 1}. Evaluations in a row with no kept change: {state['streak']} "
              f"of {caps['max_failures_in_a_row']}."]
@@ -351,9 +351,8 @@ def standing(state: dict) -> str:
                  f"cost ${state.get('run_dollars', 0) or 0:.2f}. The harness ends the campaign when the budget "
                  "no longer pays for a session, so do not hold work back to save it.")
     used = state.get("seconds", 0.0)
-    session = min(SESSION_S, max(0.0, caps["hours"] * 3600 - used) + GRACE_S)
     lines.append(f"- Time: {used / 3600:.1f} of the {caps['hours']:g} hours of the campaign used. This session ends "
-                 f"after at most {session / 60:.0f} minutes: {SESSION_S / 3600:g} hours, or {GRACE_S / 60:.0f} "
+                 f"after at most {session_s / 60:.0f} minutes: {SESSION_S / 3600:g} hours, or {GRACE_S / 60:.0f} "
                  "minutes after the time of the campaign is used. Once the GPU budget does not pay for one more run "
                  "like the last, or the time is used, `test`, `checkpoint` and `scratch` run nothing.")
     return "\n".join(lines)
@@ -434,19 +433,20 @@ def timing(state: dict, rule: Rule) -> dict[str, str]:
 
 
 def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(), plan: str = "",
-             warm: bool = False, shared: bool = False) -> str:
+             warm: bool = False, shared: bool = False, session_s: float = SESSION_S) -> str:
     """``plan`` holds the sections on the current list of directions and on the open project. ``warm``: the runner
-    runs warm scripts. ``shared``: its GPU runs take turns on the GPUs of one machine."""
+    runs warm scripts. ``shared``: its GPU runs take turns on the GPUs of one machine. ``session_s``: the most that
+    the session runs."""
     notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
     parts = [INSTRUCTIONS.format(gpus=gpus(state["gpu"]), again=AGAIN, alone=ALONE, correct=correctness(limits, target),
                                  output=target.output,
-                                 min_effect=rule.min_effect, noise_z=rule.noise_z, passes=TIMED_PASSES,
+                                 min_effect=rule.min_effect, noise_z=rule.noise_z, passes=state["timed_passes"],
                                  extra=rule.extra_seconds, looks=rule.looks,
                                  z=", ".join(f"{look_z(rule, look):.2f}" for look in range(1, rule.looks + 1)),
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), machine=machine(state),
                                  sharing=sharing(state["gpu"], shared),
-                                 repeats=QUICK_REPEATS,
+                                 repeats=state["quick_repeats"],
                                  first_kind=practice_cases(state["target"], state.get("workload", DEFAULT))[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), directions=strategy.FILE,
                                  notes=notes.read_text() if notes.exists() else "", **timing(state, rule)),
@@ -457,7 +457,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
              + ("\n\n" + WARM if warm else ""),
              PROJECTS.format(steps=STEPS_PER_PROJECT, misses=PROJECT_MISSES, output=target.output),
              "# The kinds of input\n\n" + kinds(state["target"], state.get("workload", DEFAULT)),
-             "# Where things stand\n\n" + standing(state),
+             "# Where things stand\n\n" + standing(state, session_s),
              *([plan] if plan else []),
              "# Profiles of the best\n\n" + (profile or "No profile yet."),
              "# Attempts so far\n\n" + attempt_log(records),
@@ -535,8 +535,9 @@ attention implementation. A project gives one such change up to {project_steps} 
 
 
 def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Limits, rule: Rule = Rule(),
-                      earlier: str = "") -> str:
-    """The page of a strategy session. ``earlier`` holds the lists of earlier strategy sessions.
+                      earlier: str = "", session_s: float = SESSION_S) -> str:
+    """The page of a strategy session. ``earlier`` holds the lists of earlier strategy sessions. ``session_s``: the
+    most that the session runs.
 
     The pattern counts the attempts of this campaign, or all attempts when this campaign has none yet.
     """
@@ -554,7 +555,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
                            hosts=", ".join(SHELL_DOMAINS))
     parts = [page, *([earlier] if earlier else []),
              "# The kinds of input\n\n" + kinds(state["target"], state.get("workload", DEFAULT)),
-             "# Where things stand\n\n" + standing(state),
+             "# Where things stand\n\n" + standing(state, session_s),
              "# Profiles of the best\n\n" + (profile or "No profile yet."),
              "# Attempts so far\n\n" + attempt_log(records),
              f"# The {gpu_type(state['gpu'])[0]} GPU\n\n" + fact_card(gpu_type(state["gpu"])[0]),

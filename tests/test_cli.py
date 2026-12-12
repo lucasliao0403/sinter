@@ -105,14 +105,21 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
     assert state["host"] == "modal-cpu" and state["message"] == "Try it."
 
-    # A cap that a continued campaign is given replaces its own, also on the host.
+    # A cap or a setting that a continued campaign is given replaces its own, also on the host.
+    for refused in (["--option", "a=b"], ["--workload", "rush"], ["--start-from", "campaign/x"]):
+        with pytest.raises(SystemExit, match="go only with a new campaign"):
+            main(["campaign", "--host", "modal-cpu", "--resume", campaign_id, *common, *refused])
     main(["campaign", "--host", "modal-cpu", "--resume", campaign_id, *common, "--gpu-dollars", "5", "--hours", "6",
-          "--max-sessions", "0"])
+          "--max-sessions", "0", "--two-arms", "--release-memory", "--effort", "low"])
     (_, passed, hours, _) = started[-1]
-    assert hours == 6 and passed[-4:] == ["--gpu-dollars", "5.0", "--hours", "6.0"]
-    main(["campaign", "--folder", str(tmp_path / "campaigns" / campaign_id), *passed])  # as on this machine
+    assert hours == 6 and passed == ["--yes", *common, "--max-sessions", "0"]
+    monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "host")
+    main(["campaign", "--resume", campaign_id, *passed])  # what the host runs
     main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
     assert "caps: GPU $5.00, agent $2.00, 6 hours" in capsys.readouterr().out
+    state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
+    assert state["two_arms"] and state["release_memory"] and state["effort"] == "low"
+    assert asked == ["Continue? [y/N] "] * 2  # the CPU sandbox of each start
 
 
 def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_and_on_a_host(tmp_path, capsys,
@@ -320,6 +327,13 @@ def test_the_modal_cpu_host_runs_a_gpu_target_on_modal_and_a_fake_target_in_itse
                             "id": "x", "caps": {"hours": 1}, "target": "flux3_klein"}))
     main(["campaign", "--host", "modal-cpu", "--target", "flux3_klein", *store, *caps])
     assert "--modal" in started[-1][1]
+    # A campaign that continues on the host is asked about once, for its GPU runs.
+    LocalStore(tmp_path / "store").put("campaigns/flux3_klein-1/state.json", json.dumps(
+        {"id": "flux3_klein-1", "target": "flux3_klein", "gpu": "B200", "caps": {
+            "gpu_dollars": 1.0, "agent_dollars": 1.0, "hours": 1.0, "max_failures_in_a_row": 1}}).encode())
+    asked = at_a_terminal(monkeypatch, "y")
+    main(["campaign", "--host", "modal-cpu", "--resume", "flux3_klein-1", "--store", str(tmp_path / "store")])
+    assert asked == ["Continue? [y/N] "] and "--modal" in started[-1][1]
 
 
 def test_on_this_machine_the_store_is_the_machines_folder_and_a_campaign_needs_no_gpu_cap(tmp_path, monkeypatch,
