@@ -42,12 +42,17 @@ def naming(user: int, folder: Path) -> set[int]:
     return found
 
 
+def state_of(pid: int) -> str:
+    """The state of process ``pid`` ("R", "S", "T" for stopped, "Z" for ended, ...), "X" when it has none."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
+    except OSError:
+        return "X"
+
+
 def alive(pid: int) -> bool:
     """Whether process ``pid`` runs or is stopped, and has not ended."""
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in ("Z", "X")
-    except OSError:
-        return False
+    return state_of(pid) not in ("Z", "X")
 
 
 def running(user: int) -> set[int]:

@@ -16,6 +16,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from harness.gpu.processes import state_of
+
 SECONDS = 600  # for one call of a tool
 
 
@@ -82,11 +84,7 @@ class Restored:
         self.pid, self.returncode = pid, None
 
     def poll(self) -> int | None:
-        try:
-            state = Path(f"/proc/{self.pid}/stat").read_text().rpartition(")")[2].split()[0]
-        except OSError:
-            state = "X"
-        if state in ("Z", "X"):
+        if state_of(self.pid) in ("Z", "X"):
             self.returncode = -9 if self.returncode is None else self.returncode
         return self.returncode
 
