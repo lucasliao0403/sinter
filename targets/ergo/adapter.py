@@ -13,7 +13,6 @@ FOLDER = "Ergo"
 
 
 class Target(LanguageModel):
-    name = "ergo"
     package = "ergo"
     frozen = "targets.ergo.frozen"
     folder = FOLDER

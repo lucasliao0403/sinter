@@ -29,8 +29,6 @@ TARGETS = Path(__file__).resolve().parent.parent / "targets"
 
 
 class Target:
-    name: str
-    stages: tuple[str, ...] = ()  # the named stages that stage_seconds reports
     # The words of the target in the text that the agent reads. The defaults are those of an image model.
     output = "image"  # one output of generate; the text puts no "a" or "an" before it
     kind = "one image size with one prompt length"  # what the cases of one kind share

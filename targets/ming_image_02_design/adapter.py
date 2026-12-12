@@ -41,8 +41,6 @@ def size(case: Case) -> tuple[int, int]:
 
 
 class Target(Base):
-    name = "ming_image_02_design"
-    stages = ("condition", "denoise", "decode")
 
     def load(self, code_dir: Path) -> None:
         import torch

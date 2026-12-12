@@ -21,8 +21,6 @@ def size(case: Case) -> tuple[int, int]:
 
 
 class Target(Base):
-    name = "fake"
-    stages = ("generate",)
     SECONDS_PER_PIXEL = 1e-7  # one pixel of one row computed once
 
     def load(self, code_dir: Path) -> None:

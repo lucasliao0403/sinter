@@ -15,7 +15,6 @@ FOLDER = "Qwen3.8-27B"
 
 
 class Target(LanguageModel):
-    name = "qwen"
     package = "qwen"
     frozen = "targets.qwen.frozen"
     folder = FOLDER

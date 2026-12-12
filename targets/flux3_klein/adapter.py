@@ -64,8 +64,6 @@ def size(case: Case) -> tuple[int, int]:
 
 
 class Target(Base):
-    name = "flux3_klein"
-    stages = ("text_encode", "denoise", "decode")
 
     def import_paths(self, code_dir: Path) -> list[Path]:
         return [code_dir / "src"]

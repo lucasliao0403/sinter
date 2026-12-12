@@ -21,8 +21,6 @@ def shape(case: Case) -> tuple[int, int, int]:
 
 
 class Target(Base):
-    name = "fake_llm"
-    stages = ("generate",)
     output = "output"
     kind = "one batch of requests, with one prompt length and one number of new tokens"
     limits_text = ("An output is the scores of the new tokens. Each difference of a score is divided by the root mean "
