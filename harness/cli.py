@@ -328,6 +328,15 @@ def given_caps(args) -> dict:
     return {name: getattr(args, name) for name in CAPS if getattr(args, name) is not None}
 
 
+def continued(args, state: dict) -> dict:
+    """``state``, of a campaign that continues, with the caps, the message, the model, the effort and the switches
+    that the command gives in place of its own."""
+    state["caps"] |= given_caps(args)
+    state |= {name: getattr(args, name) for name in ("message", "model", "effort") if getattr(args, name) is not None}
+    state |= {name: True for name in ("release_memory", "two_arms") if getattr(args, name)}
+    return state
+
+
 def new_campaign(args, parent: Path) -> Campaign:
     caps = {name: getattr(args, name) for name in CAPS}
     if caps["gpu_dollars"] is None and not on_modal(args):
@@ -348,34 +357,31 @@ def start_on_host(args) -> None:
     """Puts the campaign in the store, and starts the host that continues it from there."""
     if args.folder:
         raise SystemExit("--folder continues a campaign on this machine. With --host, use --resume.")
+    state = continued(args, stored_state(args, args.resume)) if args.resume else None  # it gives the target
     if not on_modal(args):  # with no GPU run to ask about, the sandbox is the paid run
         confirm(None, args.yes, "the campaign loop and the agent run in it")
     if args.resume:
-        state = stored_state(args, args.resume)
-        state["caps"] |= given_caps(args)
         paid(args, args.gpu, state["caps"])
+        open_store(store_of(args)).put(f"campaigns/{state['id']}/state.json", json.dumps(state, indent=1).encode())
     else:
         with tempfile.TemporaryDirectory() as parent:
             current = new_campaign(args, Path(parent))
             current.backup()
             state = current.state
-    passed = ["--yes"] + (["--modal"] if on_modal(args) else [])  # the person was asked here; the sandbox has no terminal
-    caps = [(f"--{name.replace('_', '-')}", value) for name, value in given_caps(args).items()] if args.resume else []
-    for name, value in (("--store", store_of(args)), ("--model", args.model), ("--effort", args.effort),
-                        ("--max-sessions", args.max_sessions),
-                        ("--message", args.message if args.resume else None), *caps):
-        passed += [name, str(value)] if value is not None else []
+    # The person was asked here; the sandbox has no terminal. The stored state holds the rest of the command.
+    passed = ["--yes", "--store", store_of(args)] + (["--modal"] if on_modal(args) else []) \
+        + (["--max-sessions", str(args.max_sessions)] if args.max_sessions is not None else [])
     sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
     print(f"campaign {state['id']} runs in the sandbox {sandbox}. This machine can go offline.")
     print(f"sinter status --campaign {state['id']}\nsinter stop --campaign {state['id']}")
 
 
 def campaign(args) -> None:
+    if (args.resume or args.folder) and (args.option or args.workload or args.start_from):
+        raise SystemExit("A campaign keeps the options, the workload and the code it started with: --option, "
+                         "--workload and --start-from go only with a new campaign.")
     if args.host != "laptop":
         return start_on_host(args)
-    if (args.resume or args.folder) and (args.option or args.workload):
-        raise SystemExit("A campaign keeps the options and the workload it started with: --option and --workload go "
-                         "only with a new campaign.")
     if args.resume:
         state = stored_state(args, args.resume)
         if (CAMPAIGNS / args.resume).exists():
@@ -387,14 +393,7 @@ def campaign(args) -> None:
         if args.folder:
             paid(args, current.runner.gpu, current.state["caps"] | given_caps(args))
     if args.folder or args.resume:
-        current.state["caps"] |= given_caps(args)
-        for name in ("message", "model", "effort"):
-            if getattr(args, name) is not None:
-                current.state[name] = getattr(args, name)
-        if args.release_memory:
-            current.state["release_memory"] = True
-        if args.two_arms:
-            current.state["two_arms"] = True
+        continued(args, current.state)
         current.save()
     print(f"campaign {current.state['id']} in {current.folder}", flush=True)
     reason = current.run(args.max_sessions)
