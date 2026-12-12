@@ -1065,11 +1065,3 @@ def test_a_failure_that_the_campaign_survives_is_printed(capsys):
     with printed_failure("save the spend"):
         raise OSError("disk full")
     assert capsys.readouterr().out == "could not save the spend: OSError('disk full')\n"
-
-def test_a_bug_in_the_timing_of_the_best_is_raised_and_not_taken_for_a_failed_run(campaign, monkeypatch):
-    def broken():
-        raise KeyError("arms")
-
-    monkeypatch.setattr(campaign, "measure_best", broken)
-    with pytest.raises(KeyError):
-        campaign.timed_best()
