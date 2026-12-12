@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from harness.gpu import snapshot
-from harness.gpu.arm import isolated, offline
+from harness.gpu.arm import isolated, machine_root, offline
 from harness.gpu.processes import ROUNDS, SCRATCH_USER, alive, end_running, naming, send, stop_all
 
 FOLDER = re.compile(r"sinter-warm-(?P<harness>\d+)-.+")  # the name of a session's folder in the temporary folder
@@ -41,7 +41,7 @@ def new_folder() -> Path:
 def end_abandoned() -> None:
     """Ends the sessions whose harness has ended, and removes their folders. A session's processes are those of
     its user (``SCRATCH_USER`` as root) that work in its folder or whose variables name it."""
-    user = SCRATCH_USER if os.geteuid() == 0 else os.getuid()
+    user = SCRATCH_USER if machine_root() else os.getuid()
     for folder in Path(tempfile.gettempdir()).glob("sinter-warm-*"):
         if (match := FOLDER.fullmatch(folder.name)) and not alive(int(match["harness"])):
             for _ in range(ROUNDS):
@@ -59,7 +59,7 @@ class WarmSession:
         them."""
         self.folder, self.interpreter, self.target, self.option, self.env = folder, interpreter, target, option, env
         self.runs = folder / "runs"
-        self.root = os.geteuid() == 0
+        self.root = machine_root()
         self.process: subprocess.Popen | None = None
         self.stopped: set[int] = set()  # the processes of the session, stopped between scripts
         self.files: list[int] = []

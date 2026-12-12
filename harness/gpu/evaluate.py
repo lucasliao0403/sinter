@@ -270,7 +270,7 @@ def arm_at(name: str, code: str, index: int, job: dict, store, workdir: Path, pa
     placed = place(Path(code), slot / "code", known, latest(home))
     for folder in (slot.parent, slot):
         folder.chmod(0o755)  # the user of the code under test reads its code
-    if os.geteuid() == 0:
+    if machine_root():
         for folder, _, names in os.walk(home):
             for path in [folder, *(os.path.join(folder, name) for name in names)]:
                 os.chown(path, UNPRIVILEGED, UNPRIVILEGED, follow_symlinks=False)

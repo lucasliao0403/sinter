@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 
 from harness.adapter import starting_code
-from harness.gpu.arm import HARNESS_ROOT
+from harness.gpu.arm import HARNESS_ROOT, machine_root
 from harness.gpu import snapshot
 from harness.gpu.processes import SCRATCH_USER, of_user, running
 from harness.gpu.warm import WarmSession
 
-ROOT = os.geteuid() == 0
+ROOT = machine_root()
 
 
 class Scripts:

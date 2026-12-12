@@ -75,6 +75,24 @@ def test_a_process_that_the_code_under_test_leaves_behind_ends_with_the_job(stor
     assert of_user(UNPRIVILEGED).get(sleeper, "Z") == "Z" and not running(UNPRIVILEGED)  # init may reap it later
 
 
+def test_a_job_as_root_of_a_user_namespace_gives_no_file_to_the_user_of_the_code_under_test(store, tmp_path,
+                                                                                              monkeypatch):
+    from harness.gpu import arm
+
+    chown = os.chown
+
+    def one_user(path, uid, gid, **kwargs):  # as in a user namespace that maps one user
+        if uid == UNPRIVILEGED:
+            raise OSError(22, "Invalid argument")
+        chown(path, uid, gid, **kwargs)
+
+    for module in (arm, evaluate):
+        monkeypatch.setattr(module, "machine_root", lambda: False)
+    monkeypatch.setattr(os, "chown", one_user)
+    made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(starting_code("fake"))})
+    assert "harness_error" not in made and made["arms"]["candidate"]["status"] == "ok"
+
+
 def test_a_crash_is_a_recorded_result(store, tmp_path):
     broken = edited(tmp_path, "broken", "STEPS = 8", "STEPS = 8\nraise RuntimeError('broken on purpose')")
     made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(broken)})

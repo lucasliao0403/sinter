@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 from harness.adapter import load_target
-from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, isolated, offline, tool_env
+from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, isolated, machine_root, offline, tool_env
 from harness.gpu.place import latest, sync
 from harness.gpu.processes import SCRATCH_NAME, SCRATCH_USER, end_running
 
@@ -76,7 +76,7 @@ def environment(request: dict, paths: list[str], home: Path, out: Path) -> dict[
     root, ``USER`` and ``LOGNAME`` name ``SCRATCH_USER``, which has no account, for the libraries that look up the
     user's name, such as ``getpass.getuser()``."""
     env = {key: value for key, value in os.environ.items() if not key.startswith(SECRET_PREFIXES)}
-    env |= {"USER": SCRATCH_NAME, "LOGNAME": SCRATCH_NAME} if os.geteuid() == 0 else {}
+    env |= {"USER": SCRATCH_NAME, "LOGNAME": SCRATCH_NAME} if machine_root() else {}
     env |= {"PYTHONPATH": os.pathsep.join(paths), "HOME": str(home), "TMPDIR": str(home),
             "SCRATCH_OUT": str(out), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     return env | {variable: request[field] for variable, field in NAMED.items() if request.get(field)}
@@ -121,7 +121,7 @@ def run(request: dict) -> dict:
         paths = [str(path) for path in load_target(request["target"]).import_paths(code)] + [str(HARNESS_ROOT)]
         env = environment(request, paths, home, out) | tool_env(home)
         command, identity = [sys.executable, str(code / request["script"]), *request["arguments"]], {}
-        if os.geteuid() == 0:  # as root, the script runs as a user that cannot read the harness's files
+        if machine_root():  # as root, the script runs as a user that cannot read the harness's files
             for folder in (out, home):
                 own(folder, SCRATCH_USER)
             identity = {"user": SCRATCH_USER, "group": SCRATCH_USER, "extra_groups": []}
