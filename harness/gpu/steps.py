@@ -15,7 +15,7 @@ from harness import keys
 from harness.cases import Case
 from harness.checks import rule_b
 from harness.compare import Limits
-from harness.gpu.arm import Arm
+from harness.gpu.arm import Arm, Status
 from harness.gpu.job import CHECKS, THREADS, Evaluation, difference, spent, to_npy
 
 STATE_BYTES = 2 * 2**30  # the stored states that the single-step checks hold in memory at most
@@ -199,7 +199,7 @@ def step_checks(arm: Arm, case: Case, original: np.ndarray, wanted: int | str, s
     offered = step_count(arm, case, job)
     made |= {"steps": steps} | ({"arm_steps": offered} if offered != steps else {})
     if not offered:
-        return made | {"error": "the code offers no single steps" if arm.status == "ok" else arm.error}
+        return made | {"error": "the code offers no single steps" if arm.status == Status.OK else arm.error}
     rng = np.random.default_rng([seed, int(keys.case_digest(case), 16)])
     chosen = range(steps) if wanted == "all" else sorted(rng.choice(steps, min(wanted, steps), replace=False))
     checked = []
@@ -235,11 +235,10 @@ def loop_check(arm: Arm, case: Case, output: np.ndarray, steps: int, job: dict, 
 def survived(arm: Arm, record: dict) -> bool:
     """A crash or a timeout during a check ends the worker, but it is no failure of an output: the record keeps the
     error, and the arm keeps its status. False when the worker has ended."""
-    if arm.status == "ok":
-        return True
-    record["error"] = f"{arm.status} during the checks: {arm.error}"
-    arm.status, arm.error, arm.ended = "ok", None, True
-    return False
+    if failure := arm.ended_in_checks():
+        record["error"] = failure
+        return False
+    return True
 
 
 def late_checks(arms: list[Arm], pending: list, limits: Limits | None, ev: Evaluation, late: bool) -> None:
@@ -253,7 +252,7 @@ def late_checks(arms: list[Arm], pending: list, limits: Limits | None, ev: Evalu
     job, checked, states = ev.job, ev.checked, ev.states
     checks = CHECKS | job["checks"]
     for arm, case in pending:
-        if arm.status == "ok" and not arm.ended:
+        if arm.status == Status.OK and not arm.ended:
             record = step_checks(arm, case, ev.originals[case.id], checks["steps"], ev.seed, job, states)
             survived(arm, record)
             states.release(case)
@@ -262,7 +261,7 @@ def late_checks(arms: list[Arm], pending: list, limits: Limits | None, ev: Evalu
         checked[arm.name][case.id] = record | ({"late": True} if late else {})
     cases = {case.id: case for case in ev.cases}
     for arm in arms:
-        if arm.name not in checked or arm.status != "ok" or arm.ended:
+        if arm.name not in checked or arm.status != Status.OK or arm.ended:
             continue
         diffs = lambda case_id: [run["diff"] for run in ev.runs[arm.name] if run["case"] == case_id]
         drawn = sorted(case_id for case_id, record in checked[arm.name].items() if "error" not in record

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from enum import StrEnum
 from functools import cache
 from pathlib import Path
 
@@ -144,13 +145,23 @@ def unreadable_message(path: str) -> str:
             "harness as another user.")
 
 
+class Status(StrEnum):
+    """The status of an arm, as the result of a job holds it."""
+    OK = "ok"  # its worker answers, or it ended during the single-step checks (``Arm.ended``)
+    CRASH = "crash"  # its worker ended, or sent an error or a reply that is not JSON
+    TIMEOUT = "timeout"  # its worker did not answer in time
+
+
 class Arm:
-    def __init__(self, name: str, target: str, code: Path, workdir: Path, option: str = "", home: Path | None = None):
+    def __init__(self, name: str, target: str, code: Path, workdir: Path, option: str = "", home: Path | None = None,
+                 placed: dict | None = None):
         """A worker of ``code``. An arm of a test gets the home folder of its fixed folder (``harness.gpu.place``),
         with its own compile caches; a scratch script gives its own ``home``, so that the caches last between its
-        loads."""
-        self.name, self.status, self.error = name, "ok", None
+        loads. ``placed``: the times of the code files in the fixed folder, which go with its compile cache."""
+        self.name, self.error = name, None
+        self.status = Status.OK  # a failed arm is stopped and stays failed
         self.ended = False  # the worker ended during the single-step checks, which fails no output
+        self.placed = {} if placed is None else placed
         self.out = workdir / name
         (self.out / "home").mkdir(parents=True)
         self.home = home = home or self.out / "home"
@@ -176,28 +187,37 @@ class Arm:
 
     def request(self, message: dict, timeout: float) -> dict | None:
         """The worker's answer, or None when the arm has failed. A failed arm is stopped and stays failed."""
-        if self.status != "ok":
+        if self.status != Status.OK:
             return None
         try:
             self.process.stdin.write(json.dumps(message).encode() + b"\n")
             self.process.stdin.flush()
         except (OSError, ValueError):  # ValueError: the arm was stopped
-            return self.fail("crash", "the process exited")
+            return self.fail(Status.CRASH, "the process exited")
         answer, why = self.replies.next(time.monotonic() + timeout)
         if why == LATE:
-            return self.fail("timeout", f"no answer in {timeout:.0f} s")
+            return self.fail(Status.TIMEOUT, f"no answer in {timeout:.0f} s")
         if why == ENDED:
-            return self.fail("crash", "the process exited")
+            return self.fail(Status.CRASH, "the process exited")
         if why:
-            return self.fail("crash", why)
+            return self.fail(Status.CRASH, why)
         if "error" in answer:
-            return self.fail("crash", answer["error"])
+            return self.fail(Status.CRASH, answer["error"])
         return answer
 
-    def fail(self, status: str, error: str) -> None:
+    def fail(self, status: Status, error: str) -> None:
         self.status, self.error = status, error
         self.stop()
         return None
+
+    def ended_in_checks(self) -> str | None:
+        """After a single-step check: a crash or a timeout there ends the worker but fails no output, so the arm is
+        ``ended`` and its status is OK again. Returns the failure, or None when the worker still runs."""
+        if self.status == Status.OK:
+            return None
+        failure = f"{self.status} during the checks: {self.error}"
+        self.status, self.error, self.ended = Status.OK, None, True
+        return failure
 
     def stop(self) -> None:
         """Ends the worker and closes the pipes to it. A second call does nothing more."""

@@ -33,7 +33,7 @@ from harness.errors import HarnessError, entry
 from harness.workload import practice_cases
 from harness.cases import Case
 from harness.compare import Limits, within
-from harness.gpu.arm import UNPRIVILEGED, Arm, machine_root
+from harness.gpu.arm import UNPRIVILEGED, Arm, Status, machine_root
 from harness.gpu.job import (CHECKS, DEFAULTS, SPENT, THREADS, Evaluation, difference, load_cases, output_key, spent,
                               to_npy, workload)
 from harness.gpu.steps import Stored, late_checks, step_checks, step_count, store_states, survived
@@ -215,7 +215,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         if profiled and not any(failed_in.values()):
             profiles, profile_errors = profile_arms(arms, profiled[0], job)
             for arm in arms:
-                if arm.status != "ok":
+                if arm.status != Status.OK:
                     failed_in[arm.name] = where
         if job["stop"] and not any(failed_in.values()):
             quick_done = position == len(practice) - 1
@@ -262,7 +262,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     for arm in fresh:  # the pair of processes of the second look
         arm.stop()
         store.put(f"{job['out']}/logs/{arm.name}-again.log", arm.log_path.read_bytes())
-        if arm.status != "ok":
+        if arm.status != Status.OK:
             result[arm.name] |= {"status": arm.status, "error": arm.error, "failed_in": "hidden"}
     if stopped:
         result["candidate"]["stopped"] = stopped

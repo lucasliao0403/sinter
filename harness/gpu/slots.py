@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from harness import machine
-from harness.gpu.arm import UNPRIVILEGED, Arm, machine_root
+from harness.gpu.arm import UNPRIVILEGED, Arm, Status, machine_root
 from harness.gpu.job import spent
 from harness.gpu.place import latest, place, set_times
 
@@ -56,9 +56,7 @@ def arm_at(name: str, code: str, index: int, job: dict, store, workdir: Path, pa
         for folder, _, names in os.walk(home):
             for path in [folder, *(os.path.join(folder, name) for name in names)]:
                 os.chown(path, UNPRIVILEGED, UNPRIVILEGED, follow_symlinks=False)
-    arm = Arm(name, job["target"], slot / "code", workdir, job.get("option", ""), home)
-    arm.placed = placed
-    return arm
+    return Arm(name, job["target"], slot / "code", workdir, job.get("option", ""), home, placed)
 
 
 TIMES = "times.json"  # in a packed cache: the exact times of its files and the times of the arm's code files
@@ -90,7 +88,7 @@ def pack_caches(arms: list[Arm], job: dict) -> dict[str, bytes]:
     with spent("caches"):
         for arm in arms:
             key, home = job["caches"].get(arm.name, {}).get("write"), arm.home
-            if not key or arm.status != "ok":
+            if not key or arm.status != Status.OK:
                 continue
             buffer, files = io.BytesIO(), {}
             with tarfile.open(fileobj=buffer, mode="w") as tar:
@@ -101,7 +99,7 @@ def pack_caches(arms: list[Arm], job: dict) -> dict[str, bytes]:
                                 name = str(path.relative_to(home))
                                 files[name] = path.lstat().st_mtime_ns
                                 tar.add(path, arcname=name, recursive=False)
-                times = json.dumps({"home": files, "code": getattr(arm, "placed", {})}).encode()
+                times = json.dumps({"home": files, "code": arm.placed}).encode()
                 info = tarfile.TarInfo(TIMES)
                 info.size = len(times)
                 tar.addfile(info, io.BytesIO(times))
