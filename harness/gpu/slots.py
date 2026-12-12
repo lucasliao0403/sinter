@@ -6,20 +6,32 @@ hidden case, and any other job writes a cache only when it runs no hidden case. 
 folder of the machine, ``arms/<n>`` of its folder (``harness.machine``), the n-th arm of the job, with its home
 folder next to it, and its code files keep their times from the cache (``harness.gpu.place``): a kernel tool that
 names its sources by their paths, such as ``torch.utils.cpp_extension``, builds again only what changed. A job holds
-the machine's lock of these folders while it runs.
+the machine's lock of these folders while it runs (``locked``).
 """
 
+import fcntl
 import io
 import json
 import os
 import shutil
 import tarfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from harness import machine
 from harness.gpu.arm import UNPRIVILEGED, Arm, machine_root
 from harness.gpu.job import spent
 from harness.gpu.place import latest, place, set_times
+
+@contextmanager
+def locked():
+    """Holds the machine's lock of the fixed folders: one job at a time uses them."""
+    lock = machine.data() / "arms.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        yield
+
 
 # Where Triton and PyTorch keep compiled kernels, under the home folder of an arm. The cache of the CUDA driver in
 # .nv is left out: it is about 200 MB, and a load is not faster with it.

@@ -12,7 +12,6 @@ While the arms start, the job reads the target's weight files ahead (``harness.g
 Each arm runs its code from a fixed folder of the machine, with its compile cache (``harness.gpu.slots``).
 """
 
-import fcntl
 import gzip
 import io
 import json
@@ -40,7 +39,7 @@ from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm, machine_root
 from harness.gpu.job import (CHECKS, DEFAULTS, SPENT, THREADS, difference, load_cases, output_key, spent, to_npy,
                               workload)
-from harness.gpu.slots import arm_at, cache_files, pack_caches, save_caches
+from harness.gpu.slots import arm_at, cache_files, locked, pack_caches, save_caches
 from harness.gpu.weights import AHEAD, read_ahead, read_weights
 from harness.gpu.processes import end_all
 from harness.store import open_store
@@ -762,10 +761,7 @@ def host() -> dict | None:
 
 
 def run_job(job: dict, workdir: Path) -> None:
-    lock = machine.data() / "arms.lock"
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock, "a") as file:  # one job at a time uses the fixed folders of the arms
-        fcntl.flock(file, fcntl.LOCK_EX)
+    with locked():
         run_locked(job, workdir)
 
 
