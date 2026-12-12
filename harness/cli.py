@@ -14,14 +14,15 @@ from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
-from harness import calibration, cleanup, hosts, install, machine, report, smoke
-from harness.adapter import TARGETS, load_target, names, option_text, starting_code
-from harness.campaign import Campaign, pending_stop, scratch, stop_key
+from harness import calibration, cleanup, hosts, install, keys, machine, report, runtime, smoke
+from harness.adapter import load_target, names, option_text, starting_code
+from harness.campaign import Campaign, pending_stop, scratch
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, ROUNDS, load_env, store_uri
 from harness.export import code_patches, export_branch
 from harness.gpu.arm import isolation_warning, unreadable, unreadable_message
-from harness.evaluation import alternated, evaluation_job, limits, limits_key, originals_job, read_result
+from harness.evaluation import (alternated, evaluation_job, limits, limits_file, limits_key, originals_job, read_limits,
+                                read_result, write_limits)
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
 from harness.records import attempts, load_state, new_id
@@ -44,7 +45,7 @@ def on_modal(args) -> bool:
     """Whether the GPU runs of the command run on Modal: with --modal, and on the Modal CPU host, which has no GPU,
     for a target that has a GPU runtime."""
     return bool(args.modal or getattr(args, "host", None) == "modal-cpu" and args.target
-                and (TARGETS / args.target / "runtime.json").exists())
+                and runtime.exists(args.target))
 
 
 def store_of(args) -> str:
@@ -123,7 +124,7 @@ def setup(args) -> None:
 def originals(args) -> None:
     run_on = runner(args)
     paid(args, run_on.gpu)
-    out = f"originals-runs/{args.target}/{new_id()}"
+    out = keys.run("originals-runs", args.target, new_id())
     run = run_on.run([originals_job(args.target, run_on.gpu, out, target_option(args), workload(args),
                                     repeats=args.repeats, **options(args))])
     # A case that already has an original is skipped, so a second set of cases adds only its own originals.
@@ -164,7 +165,7 @@ def report_chains(chains: list[dict]) -> None:
 def submit(args) -> None:
     run_on = runner(args)
     paid(args, run_on.gpu)
-    out = f"attempts/{args.target}/{new_id()}"
+    out = keys.attempt(args.target, new_id())
     option, chosen = target_option(args), workload(args)
     best, allowed = args.best or starting_code(args.target), limits(args.target, run_on.gpu, option, chosen)
     checks = {"checks": {"limits": asdict(allowed)}} if allowed.steps else {}
@@ -180,7 +181,7 @@ def submit(args) -> None:
     print(json.dumps(decide(result, allowed), indent=2))
     if result.get("arms", {}).get("candidate", {}).get("status") == "ok":
         print(kind_table(hidden_report(result, allowed)))
-    print(f"raw result: {out}/result.json")
+    print(f"raw result: {keys.result(out)}")
 
 
 def calibrate(args) -> None:
@@ -194,8 +195,8 @@ def calibrate(args) -> None:
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
                                       args.only and args.only.split(","), extra, option=option, workload=chosen,
                                       two_arms=args.two_arms, **options(args))
-    path, key = TARGETS / args.target / "limits.json", limits_key(run_on.gpu, option, chosen)
-    known = json.loads(path.read_text()) if path.exists() else {}
+    path, key = limits_file(args.target), limits_key(run_on.gpu, option, chosen)
+    known = read_limits(args.target)
     if args.write_steps and key not in known:
         raise SystemExit(f"--write-steps keeps the tight limits of {key}, and {path} has none. Use --write.")
     made = calibration.report(results, tight=Limits.of(known[key]) if args.write_steps else None,
@@ -205,20 +206,19 @@ def calibrate(args) -> None:
     if args.write:
         if not (made["separable"] and made["cheats_rejected"]):
             raise SystemExit("No limits were written: the candidates do not separate.")
-        path.write_text(json.dumps(known | {key: made["limits"] | ({"steps": steps} if steps else {})},
-                                   indent=2) + "\n")
+        write_limits(args.target, key, made["limits"] | ({"steps": steps} if steps else {}))
         print(f"wrote the limits of {key} to {path}" + ("" if steps else ", with no step limits: rule B does not "
                                                                            "separate the candidates"))
     elif args.write_steps:
         if not steps:
             raise SystemExit("No step limits were written: rule B does not separate the candidates.")
-        path.write_text(json.dumps(known | {key: known[key] | {"steps": steps}}, indent=2) + "\n")
+        write_limits(args.target, key, known[key] | {"steps": steps})
         print(f"wrote the step limits of {key} to {path}, and kept its tight limits")
 
 
 def stored_state(args, campaign_id: str) -> dict:
     """The state of a campaign as the store holds it. It also gives the command its target and its GPU type."""
-    key = f"campaigns/{campaign_id}/state.json"
+    key = keys.state(campaign_id)
     store = open_store(store_of(args))
     if not store.exists(key):
         raise SystemExit(f"The store has no campaign {campaign_id}.")
@@ -303,7 +303,7 @@ def request_stop(args) -> None:
                          f"a GPU cap below its spend to get the final measurement: sinter campaign --host modal-cpu "
                          f"--resume {state['id']} --gpu-dollars <dollars>")
     request = {"id": new_id(), "created": time.time()}
-    open_store(store_of(args)).put(stop_key(state["id"]), json.dumps(request).encode())
+    open_store(store_of(args)).put(keys.stop(state["id"]), json.dumps(request).encode())
     print("The stop is requested. Within a minute the session in progress gets the time to write its handoff, as at "
           "the time limit, then the campaign saves and runs the final measurement. A campaign that is not running "
           f"reads the request when it continues. Follow it with: sinter status --campaign {state['id']}")
@@ -362,7 +362,7 @@ def start_on_host(args) -> None:
         confirm(None, args.yes, "the campaign loop and the agent run in it")
     if args.resume:
         paid(args, args.gpu, state["caps"])
-        open_store(store_of(args)).put(f"campaigns/{state['id']}/state.json", json.dumps(state, indent=1).encode())
+        open_store(store_of(args)).put(keys.state(state["id"]), json.dumps(state, indent=1).encode())
     else:
         with tempfile.TemporaryDirectory() as parent:
             current = new_campaign(args, Path(parent))
@@ -407,7 +407,7 @@ def campaign(args) -> None:
 def profile(args) -> None:
     run_on = runner(args)
     paid(args, run_on.gpu)
-    out = f"profiles/{args.target}/{new_id()}"
+    out = keys.run("profiles", args.target, new_id())
     job = load_profile_job if args.load else profile_job
     run = run_on.run([job(args.target, run_on.gpu, out, args.candidate or starting_code(args.target),
                           target_option(args), workload(args), **options(args))])

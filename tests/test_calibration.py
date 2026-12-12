@@ -6,7 +6,7 @@ import time
 import pytest
 from conftest import FAST, HIDDEN
 
-from harness import calibration, workspace
+from harness import calibration, keys, workspace
 from harness.adapter import TARGETS, starting_code
 from harness.calibration import build, from_attempts, read, report, run, step_limits, table
 from harness.records import write_attempt
@@ -125,7 +125,7 @@ def test_a_stored_attempt_is_the_code_it_was_built_on_plus_its_change(tmp_path):
     kept = workspace.head(folder)
     model.write_text(model.read_text().replace("STEPS = 8", "STEPS = 7"))
     workspace.git(folder, "commit", "-qam", "rejected")
-    store.put("campaigns/c1/workspace.bundle", workspace.bundle(folder))  # a rejected commit is not in the bundle
+    store.put(keys.bundle("c1"), workspace.bundle(folder))  # a rejected commit is not in the bundle
     for attempt, parent, commit in (("a1", base, kept), ("a2", kept, workspace.head(folder))):
         write_attempt(store, {"id": attempt, "target": "fake", "campaign": "c1", "parent": parent, "commit": commit},
                       workspace.diff(folder, parent, commit))

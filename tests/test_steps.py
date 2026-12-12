@@ -15,7 +15,8 @@ from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import practice_cases
 from harness.compare import Limits, StepLimits, within
 from harness.gpu import evaluate as gpu_evaluate
-from harness.gpu.evaluate import DEFAULTS, Stored, evaluate, original_key, run_job, state_key
+from harness.gpu.evaluate import DEFAULTS, Stored, evaluate, run_job
+from harness import keys
 from harness.gpu.worker import handle
 from harness.store import LocalStore
 from harness.verdict import Rule, decide
@@ -57,26 +58,26 @@ def test_an_originals_run_stores_the_state_before_each_step_and_the_chain_gives_
     assert [chain["case"] for chain in chains] == [case["id"] for case in made["cases"]]
     assert all(chain["same"] and chain["steps"] == 8 for chain in chains)
     case = practice_cases("fake")[0]
-    first = np.load(io.BytesIO(store.get(state_key("originals", case, 0))))
+    first = np.load(io.BytesIO(store.get(keys.original_state("originals", case, 0))))
     pipeline = fakemodel().Pipeline()
     assert np.array_equal(first, pipeline.start(case.prompt, case.seed, *case.params.values()))
-    final = np.load(io.BytesIO(store.get(state_key("originals", case, 8))))
-    assert np.array_equal(pipeline.decode(final), np.load(io.BytesIO(store.get(original_key("originals", case)))))
-    assert len(store.keys(state_key("originals", case, 0).rsplit("/", 1)[0])) == 9 + 1  # 9 states and the chain
+    final = np.load(io.BytesIO(store.get(keys.original_state("originals", case, 8))))
+    assert np.array_equal(pipeline.decode(final), np.load(io.BytesIO(store.get(keys.original("originals", case)))))
+    assert len(store.keys(keys.original_states("originals", case))) == 9 + 1  # 9 states and the chain
 
 
 def test_an_originals_run_adds_the_states_of_originals_that_exist(store, tmp_path):
     case = practice_cases("fake")[0]
-    folder = state_key("originals", case, 0).rsplit("/", 1)[0]
+    folder = keys.original_states("originals", case)
     for key in store.keys(folder):
         (store.root / key).unlink()
-    image = store.get(original_key("originals", case))
+    image = store.get(keys.original("originals", case))
     (tmp_path / "again").mkdir()
     run_job(base_job(store, mode="originals", arms={"original": str(starting_code("fake"))}, out="again"),
             tmp_path / "again")
     made = json.loads(store.get("again/result.json"))["arms"]["original"]
     assert made["runs"] == [] and [chain["case"] for chain in made["chains"]] == [case.id]
-    assert made["chains"][0]["same"] and store.get(original_key("originals", case)) == image
+    assert made["chains"][0]["same"] and store.get(keys.original("originals", case)) == image
 
 
 ALL = {"arms": ["candidate"], "steps": "all", "loop_cases": "all"}
@@ -280,12 +281,12 @@ def test_each_stored_state_is_read_once(store, tmp_path, fields):
 
 def test_the_stored_states_that_are_read_ahead_stay_within_the_budget(store):
     cases = practice_cases("fake") + HIDDEN
-    size = np.load(io.BytesIO(store.get(state_key("originals", cases[0], 0)))).nbytes
+    size = np.load(io.BytesIO(store.get(keys.original_state("originals", cases[0], 0)))).nbytes
     states = Stored(store, "originals", cases, budget=3 * size)
     quiet = lambda: [future.result() for future in list(states.chains.values()) + list(states.states.values())]
     quiet()
     assert states.held <= 3 * size and len(states.states) < 9 * len(cases)
-    assert np.array_equal(states.state(cases[-1], 8), np.load(io.BytesIO(store.get(state_key("originals", cases[-1], 8)))))
+    assert np.array_equal(states.state(cases[-1], 8), np.load(io.BytesIO(store.get(keys.original_state("originals", cases[-1], 8)))))
     states.release(cases[0])
     quiet()
     assert list(states.states)[0] == (cases[0].id, 0) and states.held <= 4 * size  # its first state stays

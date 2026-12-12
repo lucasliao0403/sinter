@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from harness import install, machine
+from harness import install, machine, runtime
 from harness.cli import main
 
 
@@ -11,11 +11,11 @@ def target(tmp_path, monkeypatch):
     """A target with a runtime of its own, and a machine folder in tmp_path."""
     folder = tmp_path / "targets" / "gpu"
     folder.mkdir(parents=True)
-    runtime = {"python": "3.12", "pip": ["torch==2.11.0", "numpy==2.3.5"], "extra_index_url": "https://example/cu130",
+    settings = {"python": "3.12", "pip": ["torch==2.11.0", "numpy==2.3.5"], "extra_index_url": "https://example/cu130",
                "kernel_tools": {"apt": ["g++"], "pip": ["ninja==1.13.2"], "cuda": "cu13",
                                 "commands": ["git clone x /opt/cutlass", "wget repos/{distro}/keyring.deb"]}}
-    (folder / "runtime.json").write_text(json.dumps(runtime))
-    monkeypatch.setattr(install, "TARGETS", tmp_path / "targets")
+    (folder / "runtime.json").write_text(json.dumps(settings))
+    monkeypatch.setattr(runtime, "TARGETS", tmp_path / "targets")
     monkeypatch.setenv(machine.DATA_ENV, str(tmp_path / "data"))
     monkeypatch.setattr(install, "uv", lambda: "uv")
     monkeypatch.setattr(install, "distro", lambda: "ubuntu2204")
@@ -24,7 +24,7 @@ def target(tmp_path, monkeypatch):
 
 def test_the_gpu_python_has_the_runtimes_packages_and_its_kernel_tools_in_its_own_folder(target):
     folder = install.env_folder(target)
-    commands = install.python_commands(json.loads(install.runtime_file(target).read_text()), folder)
+    commands = install.python_commands(runtime.read(target), folder)
     assert commands[0].startswith(f"UV_PYTHON_INSTALL_DIR={machine.data() / 'python' / 'interpreters'} uv venv")
     assert "--python 3.12" in commands[0] and str(folder) in commands[0]
     assert "--extra-index-url https://example/cu130 'torch==2.11.0' 'numpy==2.3.5'" in commands[1]
@@ -75,7 +75,7 @@ def test_a_failed_python_step_stops_the_setup_and_marks_nothing_ready(target, mo
 
 def test_a_new_runtime_gets_a_new_gpu_python(target):
     before = install.env_folder(target)
-    path = install.runtime_file(target)
+    path = runtime.path(target)
     path.write_text(path.read_text().replace("2.3.5", "2.3.6"))
     assert install.env_folder(target) != before and install.env_folder(target).parent == before.parent
 
@@ -86,7 +86,7 @@ def test_a_target_without_a_runtime_needs_no_setup():
 
 
 def test_the_weights_go_to_the_machines_folder_named_by_the_runtime(target, monkeypatch):
-    path = install.runtime_file(target)
+    path = runtime.path(target)
     path.write_text(json.dumps(json.loads(path.read_text()) | {"weights": {
         "repo": "org/model", "folder": "model", "files": ["*.safetensors"], "revision": "abc"}}))
     monkeypatch.setattr(install, "gpu_python", lambda target: "/gpu/python")

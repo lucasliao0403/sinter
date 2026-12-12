@@ -3,12 +3,11 @@
 It holds what the agent needs to choose the next change. Everything else stays behind the ``kb`` command.
 """
 
-import json
 import re
 import textwrap
 from collections import Counter
 
-from harness import kb, strategy
+from harness import kb, runtime, strategy
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, Target, load_target
 from harness.workload import DEFAULT, definition, practice_cases, shares
@@ -358,20 +357,24 @@ def standing(state: dict, session_s: float) -> str:
     return "\n".join(lines)
 
 
+def agent_notes(target: str) -> str:
+    """The target's own notes for the agent, ``targets/<target>/agent_notes.md``. Empty when it has none."""
+    path = TARGETS / target / "agent_notes.md"
+    return path.read_text() if path.exists() else ""
+
+
 def packages(target: str) -> str:
     """The pinned Python packages of the target's GPU image, with the packages of its kernel tools."""
-    runtime = TARGETS / target / "runtime.json"
-    if not runtime.exists():
+    if not runtime.exists(target):
         return "not listed"
-    settings = json.loads(runtime.read_text())
+    settings = runtime.read(target)
     return ", ".join(settings["pip"] + settings.get("kernel_tools", {}).get("pip", []))
 
 
 def kernel_tools(target: str) -> str:
     """The rule on the kernel tools of the target's GPU image, from its runtime.json, ending in a new line; empty for a
     target without them."""
-    runtime = TARGETS / target / "runtime.json"
-    tools = json.loads(runtime.read_text()).get("kernel_tools") if runtime.exists() else None
+    tools = runtime.read(target).get("kernel_tools") if runtime.exists(target) else None
     if not tools:
         return ""
     names = ", ".join(f"`{package.split('==')[0]}`" for package in tools["pip"])
@@ -383,23 +386,23 @@ def kernel_tools(target: str) -> str:
 
 def machine(state: dict) -> str:
     """The rule on what this machine has of the GPU box, ending in a new line; empty when there is nothing to say."""
-    runtime = TARGETS / state["target"] / "runtime.json"
-    if state.get("host") == "modal-cpu" and runtime.exists():
-        site = f"/usr/local/lib/python{json.loads(runtime.read_text())['python']}/site-packages"
+    has = runtime.exists(state["target"])
+    if state.get("host") == "modal-cpu" and has:
+        site = f"/usr/local/lib/python{runtime.read(state['target'])['python']}/site-packages"
         return textwrap.fill(f"- This machine runs the image of the GPU box, without its GPU. Here `python` imports "
                              f"the packages above, their source is in `{site}`, and the kernel tools of the image run, "
                              "for example `nvcc` and `g++`. Code that needs a GPU fails here. The file tools reach only "
                              "this folder, and the shell reaches that source too.", 118, subsequent_indent="  ") + "\n"
     if state.get("host", "laptop") != "laptop":
         return ""
-    if runtime.exists() and (python := gpu_python(state["target"])):
-        site = python.parent.parent / "lib" / f"python{json.loads(runtime.read_text())['python']}" / "site-packages"
+    if has and (python := gpu_python(state["target"])):
+        site = python.parent.parent / "lib" / f"python{runtime.read(state['target'])['python']}" / "site-packages"
         return textwrap.fill(f"- This machine is the GPU box. `{python}` imports the packages above, and their source "
                              f"is in `{site}`. Run code on the GPUs with `scratch`, which waits until no test uses "
                              "them: code that the shell runs there shares them with a test in progress and changes "
                              "its times.", 118, subsequent_indent="  ", break_on_hyphens=False,
                              break_long_words=False) + "\n"
-    return "- This machine does not have the packages of the GPU box.\n" if runtime.exists() else ""
+    return "- This machine does not have the packages of the GPU box.\n" if has else ""
 
 
 def sharing(gpu: str, shared: bool) -> str:
@@ -437,7 +440,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     """``plan`` holds the sections on the current list of directions and on the open project. ``warm``: the runner
     runs warm scripts. ``shared``: its GPU runs take turns on the GPUs of one machine. ``session_s``: the most that
     the session runs."""
-    notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
+    target = load_target(state["target"])
     parts = [INSTRUCTIONS.format(gpus=gpus(state["gpu"]), again=AGAIN, alone=ALONE, correct=correctness(limits, target),
                                  output=target.output,
                                  min_effect=rule.min_effect, noise_z=rule.noise_z, passes=state["timed_passes"],
@@ -449,7 +452,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  repeats=state["quick_repeats"],
                                  first_kind=practice_cases(state["target"], state.get("workload", DEFAULT))[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), directions=strategy.FILE,
-                                 notes=notes.read_text() if notes.exists() else "", **timing(state, rule)),
+                                 notes=agent_notes(state["target"]), **timing(state, rule)),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
              SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output,
@@ -542,7 +545,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
     The pattern counts the attempts of this campaign, or all attempts when this campaign has none yet.
     """
     mine = [record for record in records if record.get("campaign") == state["id"]] or records
-    notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
+    target = load_target(state["target"])
     why = (f"The last {state['streak']} evaluations in a row kept no change." if state["streak"] else
            "This campaign starts from the best of an earlier campaign, which ended when its evaluations stopped "
            "keeping changes.")
@@ -550,7 +553,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
                            pattern=strategy.pattern(mine, rule.min_effect), fewest=strategy.LIMITS[0],
                            most=strategy.LIMITS[1], file=strategy.FILE, template=strategy.TEMPLATE,
                            project_steps=STEPS_PER_PROJECT, correct=correctness(limits, target), output=target.output,
-                           notes=notes.read_text() if notes.exists() else "",
+                           notes=agent_notes(state["target"]),
                            packages=packages(state["target"]), machine=machine(state),
                            hosts=", ".join(SHELL_DOMAINS))
     parts = [page, *([earlier] if earlier else []),

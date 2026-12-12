@@ -1,5 +1,5 @@
 """Installs what a GPU run of a target needs on this machine, from the target's ``runtime.json``: the list that the
-Modal image is built from too (``harness.runners.gpu_image``).
+Modal image is built from too (``harness.runtime.gpu_image``).
 
 The GPU Python is a virtual environment of the runtime's Python version in the machine's folder
 (``harness.machine.python_env``), with the pinned packages and the kernel tools next to them. The CUDA toolkit of the
@@ -15,19 +15,15 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from harness import machine
-from harness.adapter import TARGETS, load_target
-from harness.runners import DOWNLOAD, for_distro, tool_commands
+from harness import machine, runtime
+from harness.adapter import load_target
+from harness.runtime import DOWNLOAD, for_distro, tool_commands
 
 READY = ".ready"  # written last, when the GPU Python is complete
 
 
-def runtime_file(target: str) -> Path:
-    return TARGETS / target / "runtime.json"
-
-
 def env_folder(target: str) -> Path:
-    return machine.python_env(target, runtime_file(target).read_bytes())
+    return machine.python_env(target, runtime.path(target).read_bytes())
 
 
 def gpu_python(target: str) -> Path | None:
@@ -81,12 +77,12 @@ def shell(command: str, folder: Path) -> int:
 
 def install(target: str) -> Path:
     """Makes the GPU Python of a target, when it is not there yet, and returns it."""
-    if not runtime_file(target).exists():
+    if not runtime.exists(target):
         raise SystemExit(f"{target} has no runtime.json: it runs with the harness's own Python and needs no setup.")
     if found := gpu_python(target):
         print(f"The GPU Python of {target} is there: {found}")
         return found
-    settings, folder = json.loads(runtime_file(target).read_text()), env_folder(target)
+    settings, folder = runtime.read(target), env_folder(target)
     shutil.rmtree(folder, ignore_errors=True)  # what an install that stopped left behind
     folder.parent.mkdir(parents=True, exist_ok=True)
     for command in python_commands(settings, folder):
@@ -110,7 +106,7 @@ def weights(target: str, option: str = "") -> Path:
     ``harness.runners.ModalRunner.download_weights`` does to the Modal volume. Files that are there already are not
     downloaded again."""
     python = gpu_python(target) or install(target)
-    spec = load_target(target, option).weights(json.loads(runtime_file(target).read_text())["weights"])
+    spec = load_target(target, option).weights(runtime.read(target)["weights"])
     folder = machine.weights_dir() / spec["folder"]
     folder.mkdir(parents=True, exist_ok=True)
     done = subprocess.run([str(python), "-c", DOWNLOAD, spec["repo"], json.dumps(spec["files"]), str(folder),

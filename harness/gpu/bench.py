@@ -43,8 +43,8 @@ from harness.checks import rule_b
 from harness.compare import Limits, within
 from harness.gpu import held
 from harness.gpu.arm import Arm
-from harness.gpu.evaluate import (DEFAULTS, Stored, difference, loop_check, original_key, read_ahead, run_case,
-                                  state_key, step_checks)
+from harness.gpu.evaluate import DEFAULTS, Stored, difference, loop_check, read_ahead, run_case, step_checks
+from harness import keys
 from harness.gpu.session import drop_modules
 from harness.gpu.worker import handle
 from harness.store import LocalStore
@@ -145,13 +145,13 @@ def limits() -> Limits:
 
 def original(case: Case) -> np.ndarray:
     """The original output of a practice case."""
-    return np.load(store().root / original_key(job()["originals"], case))
+    return np.load(store().root / keys.original(job()["originals"], case))
 
 
 def state(case: Case, index: int) -> np.ndarray:
     """The original's state before step ``index`` of a practice case. The index that equals the number of steps is
     the final state."""
-    return np.load(store().root / state_key(job()["originals"], case, index))
+    return np.load(store().root / keys.original_state(job()["originals"], case, index))
 
 
 def warm(arm, case: Case) -> float:

@@ -4,7 +4,7 @@ import sys
 from conftest import FAST, FEWER_STEPS
 from test_campaign import WRONG, campaign, scripted, step, strategy_session  # noqa: F401  (campaign is a fixture)
 
-from harness import report
+from harness import keys, report
 from harness.cli import main
 from harness.records import attempts, write_attempt
 
@@ -170,11 +170,11 @@ def test_the_report_counts_strategy_sessions_and_projects_apart(campaign, tmp_pa
 def test_report_and_status_read_the_records_of_an_older_campaign(campaign, tmp_path, capsys):
     """Older campaigns stored fields and verdicts that no campaign makes now."""
     campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
-    state = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
+    state = json.loads(campaign.store.get(keys.state("fake-1")))
     del state["strategy_sessions"]
     state["projects"] = [{"id": "p", "name": "old", "plan": "a plan", "direction": None, "session": 1, "step": 2,
                           "misses": 1, "last": "o2", "status": "abandoned", "reason": "black images", "steps": []}]
-    campaign.store.put("campaigns/fake-1/state.json", json.dumps(state).encode())
+    campaign.store.put(keys.state("fake-1"), json.dumps(state).encode())
     old = {"target": "fake", "campaign": "fake-1", "created": "2026-01-01 00:00:00", "decision": {}, "reasons": [],
            "hypothesis": "old work", "seconds": 0.0, "dollars": 0.0}
     write_attempt(campaign.store, old | {"id": "o1", "verdict": "unfinished", "continues": "o0", "change": "o0",

@@ -95,13 +95,14 @@ def launch(args) -> None:
     """Runs this script on Modal GPUs with the weights, and prints what it printed."""
     sys.path.insert(0, str(HERE.parents[1]))
     from harness.config import load_env
-    from harness.runners import ModalRunner, confirm, runtime
+    from harness import runtime
+    from harness.runners import ModalRunner, confirm
 
     load_env()
     kinds, time_kinds = kind_list(args.kinds), kind_list(args.time_kinds)
     files = code_files(HERE / "code", "start") | code_files(Path(args.candidate), "candidate")
     files["cases.json"] = json.dumps(make_cases(sorted(set(kinds) | set(time_kinds)), small=False))
-    folder = f"/weights/{runtime('ergo')['weights']['folder']}"
+    folder = f"/weights/{runtime.read('ergo')['weights']['folder']}"
     runner = ModalRunner("ergo", "", gpu=args.gpu)
     confirm(runner.gpu, args.yes)
     say(f"running on {runner.gpu}; the output comes when the script ends")

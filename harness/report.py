@@ -18,8 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from harness import backends
-from harness.records import load_state
+from harness import backends, keys
+from harness.records import load_state, spend
 from harness.verdict import arms, kind_table, measured
 
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that sessions start
@@ -73,20 +73,19 @@ def belongs(state: dict, result: dict | None, record: dict | None) -> bool:
 def load(store, campaign_id: str) -> dict:
     """The state, the session outcomes, the runs and the stored results of the scratch scripts of one campaign. The
     reads run in parallel threads."""
-    state = load_state(store.get(f"campaigns/{campaign_id}/state.json"))
+    state = load_state(store.get(keys.state(campaign_id)))
     target, read = state["target"], lambda key: json.loads(store.get(key))
     with ThreadPoolExecutor(THREADS) as pool:
-        listed = list(pool.map(store.keys, [f"campaigns/{campaign_id}/sessions/", "spend/", f"scratch/{target}/",
-                                            *(f"{prefix}/{target}/" for prefix in RUNS)]))
+        spent = pool.submit(spend, store, state["created"], pool.map)  # it reads in the other threads
+        listed = list(pool.map(store.keys, [keys.session(campaign_id), keys.run("scratch", target),
+                                            *(keys.run(kind, target) for kind in RUNS)]))
         sessions = [key for key in listed[0] if re.fullmatch(r".*/\d+\.json", key)]
-        since = time.strftime("%Y%m%d-%H%M%S", time.gmtime(state["created"]))  # spend keys are in UTC
-        spent = [key for key in listed[1] if key.split("/")[-1] >= since]
-        scripts = [key for key in listed[2] if key.count("/") == 3 and key.endswith("/result.json")]
-        files = [key for keys in listed[3:] for key in keys
-                 if key.count("/") == 3 and key.endswith(("/result.json", "/record.json"))]
+        scripts = [key for key in listed[1] if key == keys.result(keys.run(*keys.run_of(key)))]
+        files = [key for listing in listed[2:] for key in listing
+                 if key in (keys.result(out := keys.run(*keys.run_of(key))), keys.record(out))]
         outcome_of = backends.get().outcome_of
         outcomes = list(pool.map(lambda key: outcome_of(store.get(key).decode(errors="replace")), sessions))
-        entries = list(pool.map(read, spent))
+        entries = spent.result()
         found = dict(zip(files, pool.map(read, files)))
         scratch = [result for result in pool.map(read, scripts) if result.get("campaign") == campaign_id]
     by_out = {}
@@ -95,12 +94,13 @@ def load(store, campaign_id: str) -> dict:
             by_out[out] = {"seconds": entry["seconds"] / len(entry["what"]),
                            "dollars": entry["dollars"] / len(entry["what"])}
     runs, unsaved = [], []
-    for out in sorted({key.rsplit("/", 1)[0] for key in files}):
-        result, record = found.get(f"{out}/result.json"), found.get(f"{out}/record.json")
+    for kind, _, run_id in sorted({keys.run_of(key) for key in files}):
+        out = keys.run(kind, target, run_id)
+        result, record = found.get(keys.result(out)), found.get(keys.record(out))
         if belongs(state, result, record):
             paid = by_out.get(out) or {"seconds": result["seconds"] if result else 0.0, "dollars": 0.0}
             (runs if saved(state, result, record) else unsaved).append(
-                {"where": out.split("/")[0], "id": out.rsplit("/", 1)[1], "result": result, "record": record, **paid})
+                {"where": kind, "id": run_id, "result": result, "record": record, **paid})
     return {"state": state, "sessions": outcomes, "runs": runs, "unsaved": unsaved, "scratch": scratch}
 
 

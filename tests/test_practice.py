@@ -63,7 +63,7 @@ def test_the_practice_volume_is_filled_once_without_the_stores_keys_in_the_scrat
         monkeypatch.setenv(key, "x")
     runner = ModalRunner("fake", str(store.root), gpu="L40S")
     monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
+    monkeypatch.setattr("harness.runtime.read", lambda target: {})
     request = {"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "script": "try.py", "arguments": [],
                "seconds": 30, "originals": "originals"}
     runner.scratch(request)
@@ -87,7 +87,7 @@ def test_filling_the_practice_volume_is_not_paid_as_gpu_time(tmp_path, monkeypat
     monkeypatch.setitem(sys.modules, "modal", fake_modal([]))
     runner = ModalRunner("fake", "store", gpu="L40S")
     monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
+    monkeypatch.setattr("harness.runtime.read", lambda target: {})
     monkeypatch.setattr(runner, "practice", lambda originals: time.sleep(2))
     _, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "script": "try.py",
                               "arguments": [], "seconds": 30, "originals": "originals"})

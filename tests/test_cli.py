@@ -11,7 +11,7 @@ import pytest
 
 from conftest import FAST, HIDDEN, edited
 
-from harness import cli, hosts, machine
+from harness import cli, hosts, keys, machine
 from harness.adapter import TARGETS
 from harness.cases import dumps
 from harness.cli import main
@@ -102,7 +102,7 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
     out = capsys.readouterr().out
     assert "stopped: 0 sessions are done" in out and "caps: GPU $1.00, agent $2.00, 3 hours" in out
-    state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
+    state = json.loads(LocalStore(tmp_path / "store").get(keys.state(campaign_id)))
     assert state["host"] == "modal-cpu" and state["message"] == "Try it."
 
     # A cap or a setting that a continued campaign is given replaces its own, also on the host.
@@ -117,7 +117,7 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
     main(["campaign", "--resume", campaign_id, *passed])  # what the host runs
     main(["status", "--campaign", campaign_id, "--store", str(tmp_path / "store")])
     assert "caps: GPU $5.00, agent $2.00, 6 hours" in capsys.readouterr().out
-    state = json.loads(LocalStore(tmp_path / "store").get(f"campaigns/{campaign_id}/state.json"))
+    state = json.loads(LocalStore(tmp_path / "store").get(keys.state(campaign_id)))
     assert state["two_arms"] and state["release_memory"] and state["effort"] == "low"
     assert asked == ["Continue? [y/N] "] * 2  # the CPU sandbox of each start
 
@@ -164,7 +164,7 @@ def test_calibrate_writes_the_step_limits_of_a_stored_run_and_keeps_the_pixel_li
     limits = tmp_path / "targets" / "fake" / "limits.json"
     limits.parent.mkdir(parents=True)
     limits.write_text(json.dumps({"cpu": {"mean": 0.01, "worst": 0.5}, "B200": {"mean": 1.0, "worst": 2.0}}))
-    monkeypatch.setattr("harness.cli.TARGETS", tmp_path / "targets")
+    monkeypatch.setattr("harness.evaluation.TARGETS", tmp_path / "targets")
     common = ["--target", "fake", "--store", str(store.root)]
     main(["originals", *common])
     main(["calibrate", *common, "--arms-per-job", "9"])
@@ -328,7 +328,7 @@ def test_the_modal_cpu_host_runs_a_gpu_target_on_modal_and_a_fake_target_in_itse
     main(["campaign", "--host", "modal-cpu", "--target", "flux3_klein", *store, *caps])
     assert "--modal" in started[-1][1]
     # A campaign that continues on the host is asked about once, for its GPU runs.
-    LocalStore(tmp_path / "store").put("campaigns/flux3_klein-1/state.json", json.dumps(
+    LocalStore(tmp_path / "store").put(keys.state("flux3_klein-1"), json.dumps(
         {"id": "flux3_klein-1", "target": "flux3_klein", "gpu": "B200", "caps": {
             "gpu_dollars": 1.0, "agent_dollars": 1.0, "hours": 1.0, "max_failures_in_a_row": 1}}).encode())
     asked = at_a_terminal(monkeypatch, "y")

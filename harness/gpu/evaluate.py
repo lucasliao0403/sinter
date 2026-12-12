@@ -87,7 +87,6 @@ the machine's lock of these folders while it runs.
 
 import fcntl
 import gzip
-import hashlib
 import io
 import json
 import math
@@ -109,8 +108,8 @@ from pathlib import Path
 
 import numpy as np
 
-from harness import machine
-from harness.adapter import TARGETS, Target, load_target
+from harness import keys, machine, runtime
+from harness.adapter import Target, load_target
 from harness.config import gpu_type
 from harness.workload import DEFAULT, cases_folder, practice_cases
 from harness.cases import Case, loads
@@ -149,24 +148,6 @@ def spent(part: str):
         yield
     finally:
         SPENT[part] += time.time() - start
-
-
-def case_digest(case: Case) -> str:
-    """What an original belongs to: the case with its parameters, but not its kind."""
-    fields = {"id": case.id, "prompt": case.prompt, "seed": case.seed, "group": case.group} | case.params
-    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:12]
-
-
-def original_key(prefix: str, case: Case) -> str:
-    """The key changes when the case changes, so an original can never belong to a different input."""
-    return f"{prefix}/{case.id}-{case_digest(case)}.npy"
-
-
-def state_key(prefix: str, case: Case, index: int | str) -> str:
-    """The original's state before step ``index`` of ``case``. The index that equals the number of steps is the
-    final state, and the index "chain" holds the number of steps; it is written after the states. Like the original
-    output, the key changes when the case changes."""
-    return f"{prefix}/states/{case.id}-{case_digest(case)}/{index}." + ("json" if index == "chain" else "npy")
 
 
 def to_npy(array: np.ndarray) -> bytes:
@@ -218,10 +199,9 @@ def load_cases(job: dict, store) -> list[Case]:
 def weight_files(job: dict) -> list[Path]:
     """The weight files of the job's target and options under ``$WEIGHTS_DIR``, as its runtime.json names them. None
     without ``$WEIGHTS_DIR`` or a runtime.json."""
-    spec = TARGETS / job["target"] / "runtime.json"
-    if not os.environ.get("WEIGHTS_DIR") or not spec.is_file():
+    if not os.environ.get("WEIGHTS_DIR") or not runtime.exists(job["target"]):
         return []
-    weights = load_target(job["target"], job.get("option", "")).weights(json.loads(spec.read_text())["weights"])
+    weights = load_target(job["target"], job.get("option", "")).weights(runtime.read(job["target"])["weights"])
     folder = Path(os.environ["WEIGHTS_DIR"]) / weights["folder"]
     return sorted({path for pattern in weights["files"] for path in folder.glob(pattern) if path.is_file()})
 
@@ -384,11 +364,11 @@ def store_states(arm: Arm, case: Case, steps: int, output: np.ndarray, job: dict
     if error:
         return {"case": case.id, "steps": steps, "error": error}
     with spent("save_states"), ThreadPoolExecutor(THREADS) as pool:
-        list(pool.map(lambda item: store.put(state_key(job["originals"], case, item[0]), to_npy(item[1])),
+        list(pool.map(lambda item: store.put(keys.original_state(job["originals"], case, item[0]), to_npy(item[1])),
                       enumerate(states)))
     chain = {"case": case.id, "steps": steps, "diff": difference(job, decoded, output),
              "same": bool(np.array_equal(decoded, output))}
-    store.put(state_key(job["originals"], case, "chain"), json.dumps(chain).encode())
+    store.put(keys.original_state(job["originals"], case, "chain"), json.dumps(chain).encode())
     return chain
 
 
@@ -430,7 +410,7 @@ class Stored:
     def chain(self, case: Case) -> int | None:
         """The number of steps of ``case`` that the originals run stored, or None when it stored no states. Queues
         the reads of its states."""
-        key = state_key(self.prefix, case, "chain")
+        key = keys.original_state(self.prefix, case, "chain")
         steps = json.loads(self.store.get(key))["steps"] if self.store.exists(key) else None
         with self.lock:
             self.found[case.id] = steps
@@ -443,7 +423,7 @@ class Stored:
         return steps
 
     def read(self, case_id: str, index: int) -> np.ndarray:
-        return np.load(io.BytesIO(self.store.get(state_key(self.prefix, self.cases[case_id], index))))
+        return np.load(io.BytesIO(self.store.get(keys.original_state(self.prefix, self.cases[case_id], index))))
 
     def start(self, case_id: str, index: int) -> None:
         """Starts the read of one state. The caller holds the lock."""
@@ -526,7 +506,7 @@ def step_checks(arm: Arm, case: Case, original: np.ndarray, wanted: int | str, s
     made |= {"steps": steps} | ({"arm_steps": offered} if offered != steps else {})
     if not offered:
         return made | {"error": "the code offers no single steps" if arm.status == "ok" else arm.error}
-    rng = np.random.default_rng([seed, int(case_digest(case), 16)])
+    rng = np.random.default_rng([seed, int(keys.case_digest(case), 16)])
     chosen = range(steps) if wanted == "all" else sorted(rng.choice(steps, min(wanted, steps), replace=False))
     checked = []
     for index in map(int, chosen):
@@ -583,10 +563,10 @@ def make_originals(job: dict, store, workdir: Path) -> dict:
     read_weights()
     runs, chains, failed_in = [], [], None if load else "load"
     for case in load_cases(job, store) if load else []:
-        key, first = original_key(job["originals"], case), None
+        key, first = keys.original(job["originals"], case), None
         steps = step_count(arm, case, job)
         if store.exists(key):  # an original is made once and never replaced
-            if steps and not store.exists(state_key(job["originals"], case, "chain")):  # nor are its states
+            if steps and not store.exists(keys.original_state(job["originals"], case, "chain")):  # nor are its states
                 output = np.load(io.BytesIO(store.get(key)))
                 chains.append(store_states(arm, case, steps, output, job, store))
             continue
@@ -850,7 +830,7 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     by_id = {case.id: case for case in cases}
     states = Stored(store, job["originals"], [by_id[case_id] for case_id in sorted(timed_at, key=timed_at.get)],
                     len(checked)) if checked else None  # read while the arms load, in the order of their checks
-    original = lambda case: np.load(io.BytesIO(store.get(original_key(job["originals"], case))))
+    original = lambda case: np.load(io.BytesIO(store.get(keys.original(job["originals"], case))))
     with spent("load"), ThreadPoolExecutor(len(arms) + THREADS) as pool:
         loading = [pool.submit(arm.request, {"op": "load"}, job["load_timeout_s"]) for arm in arms]
         with spent("originals"):  # read while the arms load

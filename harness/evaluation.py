@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from harness import keys
 from harness.adapter import TARGETS, starting_code
 from harness.compare import Limits
 from harness.config import gpu_type
@@ -24,7 +25,7 @@ def base_job(target: str, gpu: str, option: str = "", workload: str = DEFAULT) -
     starting code and one set of the target's options (``harness.adapter.option_text``; none for the default run). The cases are those of
     ``workload`` (``harness.workload``), and the originals of every workload share one prefix. The job holds the
     shares of the kinds when they differ; with none, each kind counts the same."""
-    originals = f"originals/{target}/{gpu_type(gpu)[0]}/{code_hash(starting_code(target))}" + (f"/{option}" if option else "")
+    originals = keys.originals(target, gpu_type(gpu)[0], code_hash(starting_code(target)), option)
     weights = shares(target, workload)
     return {"target": target, "gpu": gpu, "hidden_cases": hidden_key(target, workload),
             "originals": originals} | ({"option": option} if option else {}) | (
@@ -48,8 +49,8 @@ def evaluation_job(target: str, gpu: str, out: str, best: Path | None, candidate
 def times_key(job: dict, code: Path, source: str) -> str:
     """Where the stored times of one version of the code go (``harness.verdict.times_of``): by its target, GPU type,
     workload, options and code hash, and the id of the run that measured them."""
-    return (f"times/{job['target']}/{gpu_type(job['gpu'])[0]}/{job.get('workload', DEFAULT)}/"
-            f"{job.get('option') or 'default'}/{code_hash(code)}/{source}.json")
+    return keys.times(job["target"], gpu_type(job["gpu"])[0], job.get("workload", DEFAULT),
+                      job.get("option") or "default", code_hash(code), source)
 
 
 def alternated(run, job: dict, best: Path, candidate: Path, rounds: int, store_uri: str) -> tuple[dict, list]:
@@ -68,7 +69,7 @@ def alternated(run, job: dict, best: Path, candidate: Path, rounds: int, store_u
                 for name, code in order]
         runs.append(run(jobs))
         for (name, _), made in zip(order, jobs):
-            key = f"{made['out']}/result.json"
+            key = keys.result(made["out"])
             parts[name, index] = json.loads(store.get(key)) if store.exists(key) else \
                 {"harness_error": f"round {index} of the {name} arm left no result at {key}"}
         if any("harness_error" in parts[name, index] or parts[name, index]["arms"][name]["status"] != "ok"
@@ -88,12 +89,12 @@ def alternated(run, job: dict, best: Path, candidate: Path, rounds: int, store_u
             failed = next((arm for arm in arms if arm["status"] != "ok"), arms[0])
             result["arms"][name] = arms[0] | {key: failed[key] for key in ("status", "error", "failed_in")} | {
                 "runs": [run | {"process": index} for index, arm in enumerate(arms, 1) for run in arm["runs"]]}
-    store.put(f"{out}/result.json", json.dumps(result, indent=1).encode())
+    store.put(keys.result(out), json.dumps(result, indent=1).encode())
     return result, runs
 
 
 def read_result(store_uri: str, out: str) -> dict:
-    return json.loads(open_store(store_uri).get(f"{out}/result.json"))
+    return json.loads(open_store(store_uri).get(keys.result(out)))
 
 
 def limits_key(gpu: str, option: str = "", workload: str = DEFAULT) -> str:
@@ -102,12 +103,26 @@ def limits_key(gpu: str, option: str = "", workload: str = DEFAULT) -> str:
     return " ".join([gpu_type(gpu)[0]] + ([option] if option else []) + ([f"workload={workload}"] if workload != DEFAULT else []))
 
 
+def limits_file(target: str) -> Path:
+    return TARGETS / target / "limits.json"
+
+
+def read_limits(target: str) -> dict:
+    """The entries of the target's ``limits.json``, by ``limits_key``. Empty when it has none."""
+    path = limits_file(target)
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def write_limits(target: str, key: str, entry: dict) -> None:
+    """Sets the entry ``key`` of the target's ``limits.json`` and keeps the others."""
+    limits_file(target).write_text(json.dumps(read_limits(target) | {key: entry}, indent=2) + "\n")
+
+
 def limits(target: str, gpu: str, option: str = "", workload: str = DEFAULT) -> Limits:
     """The allowed difference of a target on a GPU type with a set of options, with its step limits if it has them.
     Calibration writes the file, and it is in git. A workload with no limits of its own has those of the default
     workload: the limits bound the difference of one output from its original, whatever the kind."""
-    path = TARGETS / target / "limits.json"
-    known = json.loads(path.read_text()) if path.exists() else {}
+    known = read_limits(target)
     key = next((key for key in (limits_key(gpu, option, workload), limits_key(gpu, option)) if key in known), None)
     if key is None:
         raise SystemExit(f"No allowed difference is set for {target} on {limits_key(gpu, option)}. Run "
