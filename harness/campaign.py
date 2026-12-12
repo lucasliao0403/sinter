@@ -11,32 +11,34 @@ import json
 import shutil
 import statistics
 import tempfile
-import threading
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from itertools import takewhile
 from pathlib import Path
 
 from harness import agent, backends, kb, keys, strategy, workspace
 from harness.adapter import load_target
+from harness.budget import STOPPING, Budget
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
-from harness.errors import ERROR_TAIL, LOG_TAIL, HarnessError
-from harness.config import (AGENT_EFFORT, AGENT_MODEL, GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, ROUNDS,
-                            SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, gpu_type)
+from harness.errors import ERROR_TAIL, LOG_TAIL, printed_failure
+from harness.config import (AGENT_EFFORT, AGENT_MODEL, GRACE_S, SESSION_S, QUICK_REPEATS, ROUNDS, SCRATCH_SECONDS,
+                            STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES)
 from harness.machine import Turn
 from harness.evaluation import alternated, base_job, evaluation_job, limits, read_result, times_key
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
+from harness.projects import Projects
 from harness.records import attempts, load_state, new_id, record_spend, write_attempt
+from harness.server import Server
 from harness.store import open_store
+from harness.texts import handoff_text, load_text, mode_text, single_steps, timings_text, wait_text
 from harness.verdict import (Rule, decide, hidden_report, kind_table, measured, memory, practice_report,
                              stored_times, times_of)
 
 RETRY_S = 600  # the wait after a session that failed before it ran a test, for example at a usage limit
-ENDING = ("{why}, so the campaign is ending and this command runs nothing. Write your handoff with "
-          ".harness/bin/handoff now, then stop.")
 NUDGE = ("Nobody reads this session, and nobody will answer it. The session is not over, and the next session is "
          "a new one that will not remember this one. Do the step that you proposed now, yourself: open the "
          "project with .harness/bin/project and do its first step, ending it with .harness/bin/checkpoint, or make "
@@ -46,7 +48,6 @@ STRATEGY_NUDGE = ("Nobody reads this session, and nobody will answer it. The ses
                   f"Write the list to {strategy.FILE} now and run .harness/bin/directions.")
 NUDGE_MIN_S = 600  # the least time left in the session for a nudge
 STOP_POLL_S = 30  # how often a running campaign looks in the store for a stop request
-STOPPING = "a stop is requested"
 
 
 def pending_stop(store, state: dict) -> str | None:
@@ -59,15 +60,6 @@ def pending_stop(store, state: dict) -> str | None:
 
 
 @contextmanager
-def printed_failure(what: str):
-    """Runs the block, and prints a failure in it as "could not <what>", so that the campaign goes on."""
-    try:
-        yield
-    except Exception as error:
-        print(f"could not {what}: {error!r}", flush=True)
-
-
-@contextmanager
 def scratch():
     """A temporary folder for the code of an evaluation. An arm that runs as another user can read it."""
     with tempfile.TemporaryDirectory() as work:
@@ -75,99 +67,35 @@ def scratch():
         yield work
 
 
-def span(seconds: float) -> str:
-    return f"{seconds:.0f} s" if seconds < 100 else f"{seconds / 60:.1f} min"
-
-
-def wait_text(busy: dict, gpu: str, now: float) -> str:
-    """What a command whose GPU run waits says at once: the run in progress (``machine.holder``), how long it has
-    run and is expected to run, and how many other runs wait too."""
-    the = "The GPU is" if gpu_type(gpu)[1] == 1 else "The GPUs are"
-    text = f"{the} busy with {busy.get('what') or 'another GPU run'}"
-    expected, ran = busy.get("expected_s"), now - busy["started"] if "started" in busy else None
-    if ran is not None:
-        text += f", which has run for {span(ran)}"
-    if expected and ran is not None and expected > ran:
-        text += (f". About {span(expected - ran)} is left: such runs of this campaign took {span(expected)} at the "
-                 "median")
-    else:
-        text += ". The time left is unknown"
-    if queued := busy.get("queued"):
-        text += (f". {queued} other GPU command{'s wait' if queued > 1 else ' waits'} too, and the GPU goes to any one "
-                 "of them first")
-    return text + ". This command starts when the GPU is free; the run in progress is not disturbed."
-
-
-def single_steps(row: dict, limits) -> str:
-    """The single-step checks of one practice row, for the agent."""
-    found, steps, parts = row["checks"], limits.steps, []
-    if "step_error" in found:
-        parts += [f"step error {found['step_error']:.2e} at step {found['step']} ({steps.error:.2e})",
-                  f"bias {found['bias']:.2f} ({steps.bias:.2f})"]
-    pair = lambda diff: f"{diff['mean']:.4g} / {diff['worst']:.4g}"
-    if "decode" in found:
-        parts.append(f"decode of the original's last state {pair(found['decode'])}")
-    if "loop" in found:
-        parts.append(f"loop {pair(found['loop'])}")
-    elif "step_error" in found:
-        parts.append("loop not drawn")
-    parts.append(f"backstop {pair(row)} ({steps.backstop_mean:.4g} / {steps.backstop_worst:.4g})")
-    line = "      single steps: " + ", ".join(parts)
-    if found["failed"]:
-        line += f". Fails: {', '.join(found['failed'])}"
-    return line + (f"\n      the checks failed: {found['error'][-1500:]}" if "error" in found else "")
-
-
-def timings_text(speed: dict, looks: list[dict], rule: Rule, passes: int, one_arm: bool = False) -> str:
-    """How many times the test timed each hidden prompt, and what each look at the gain found. A test looks first
-    after ``passes`` timings. ``one_arm``: the test timed your commit alone, against stored times of the best."""
-    low, high = speed["timings"]
-    arms, fresh = (" of your commit", "your commit again in a fresh process") if one_arm else (
-        " in each arm", "both arms again in a fresh pair of processes")
-    text = f"Each hidden prompt ran {low if low == high else f'{low} to {high}'} times{arms}."
-    if looks:
-        text += " The looks at the gain: " + "; ".join(
-            f"look {look['look']} after {look['timings']} timings{arms}"
-            + (f" and a fresh process, {look['extra_seconds']:.0f} s more" if look["extra_seconds"] else "")
-            + f": {look['improvement']:.2%} ± {look['uncertainty']:.2%}, needed {look['needed']:.2%}, "
-            + look["outcome"]
-            for look in looks) + "."
-    return text + (f" A test looks at the gain after {passes} timings of every kind. While the gain is neither "
-                   f"kept nor out of reach, it loads {fresh}, times the kinds there, most those whose timings spread "
-                   f"most for the time of one run, for at most {rule.extra_seconds:.0f} s with the load, and looks "
-                   f"again: {rule.looks} looks at most.")
-
-
 def harness_failed(result: dict) -> bool:
     """Whether the harness failed in a test, which is no fault of the change."""
     return "harness_error" in result or result["arms"].get("best", {"status": "ok"})["status"] != "ok"
 
 
-def load_text(result: dict) -> str:
-    """How long the arms of a test took to load, or "" when the candidate did not load."""
-    arms = result["arms"]
-    mine = arms["candidate"].get("load_seconds")
-    best = arms["best"].get("load_seconds") if "best" in arms else (stored_times(result) or {}).get("load_seconds")
-    if mine is None:
-        return ""
-    return (f"Your commit loaded in {mine:.1f} s" + (f", the current best in {best:.1f} s" if best is not None else "")
-            + ". A load includes the kernels that the code compiles then, unless an earlier load of the campaign "
-            "compiled them from the same files.")
+@dataclass
+class Session:
+    """What a campaign knows of the session of the agent in progress. Each session starts with a fresh one."""
+    records: list[dict] = field(default_factory=list)  # the attempts that this session stored, oldest first
+    kept: bool = False  # whether a test of this session was kept
+    tests: int = 0  # the tests of this session
+    chain: dict = field(default_factory=dict)  # project and step, when this session is a step of a project
+    stepped: bool = False  # whether this session was a step of a project, which counts by the project's rules
+    strategy: bool = False  # whether this session is a strategy session
+    direction: str | None = None  # the direction that this session named with `direction`, as "<list>.<direction>"
+    handoff: str | None = None  # the note that the agent left for the next session
+    last_diff: str | None = None  # the change of the last attempt stored, or the change that a step started from
+    scripts: int = 0  # the scratch runs of this session
+    step_runs: int = 0  # the scratch runs of the step of a project that this session is
+    step_paid: float = 0.0  # what scratch runs had cost when that step started
+    earlier: list[dict] = field(default_factory=list)  # the attempts of this campaign before this session
 
 
-def mode_text(one_arm: bool, rule: Rule) -> str:
-    """Which arms a test loads, for the agent."""
-    if not one_arm:
-        return ("This test loaded your commit and the current best side by side and timed them in turns (two arms, "
-                "the campaign's --two-arms option).")
-    return ("This test loaded your commit alone and compared its times with stored times of the current best on this "
-            "GPU (one arm, the default). The times of the best were measured earlier, so the uncertainty of the gain "
-            f"includes an allowance of {rule.drift:.1%} for a drift of the machine.")
-
-
-def handoff_text(entry: dict) -> str:
-    by = " (its closing message: it wrote no handoff)" if entry["by"] != "agent" else ""
-    return f"## Session {entry['session']}{by}\n\n{entry['text']}"
+@dataclass(frozen=True)
+class Command:
+    """A command of the agent, ``.harness/bin/<name>``: the method of ``Campaign`` that answers it, given the
+    command's arguments, and whether a strategy session may run it."""
+    answer: Callable[["Campaign", list[str]], tuple[str, int]]
+    strategy: bool = False
 
 
 class Campaign:
@@ -181,26 +109,11 @@ class Campaign:
         self.limits = limits(self.state["target"], runner.gpu, self.option, self.workload)
         self.output = load_target(self.state["target"]).output  # the word for one output
         self.rule = Rule()
-        self.records = []  # the attempts that this session stored, oldest first
-        self.kept = False  # whether a test of this session was kept
-        self.tests = 0  # the tests of this session
-        self.chain = {}  # project and step, when this session is a step of a project
-        self.stepped = False  # whether this session was a step of a project, which counts by the project's rules
-        self.strategy = False  # whether this session is a strategy session
-        self.direction = None  # the direction that this session named with `direction`, as "<list>.<direction>"
-        self.handoff = None  # the note that the agent left for the next session
-        self.last_diff = None  # the change of the last attempt stored, or the change that a step started from
-        self.scripts = 0  # the scratch runs of this session
-        self.step_runs = 0  # the scratch runs of the step of a project that this session is
-        self.step_paid = 0.0  # what scratch runs had cost when that step started
-        self.earlier = []  # the attempts of this campaign before this session
-        # Each command of the agent runs in a thread of its own. It holds the lock while it reads or changes the
-        # state and the workspace, and lets it go while it waits for a GPU run, so that other commands run then.
-        self.lock, self.local = threading.Lock(), threading.local()
-        self.answering = {}  # the thread that answers each request of the session, by the name of its file
-        self.running = 0  # the GPU runs in progress
+        self.current = Session()  # the session in progress
+        self.budget = Budget(self.state, runner, self.stop_requested)
+        self.projects = Projects(self.state, self.store, self.workspace, self.add_failure)
+        self.server = Server(self.workspace / workspace.PRIVATE, self.answer, self.store)
         self.testing = set()  # the series of the tests in progress: their best and their tree
-        self.started = None  # when the session in progress started
         self.worked = False  # whether a session of the agent has cost anything since this process started
         self.stop_seen = None  # when this process found a stop request in the store
         self.stop_id = None  # and the id of that request
@@ -223,7 +136,7 @@ class Campaign:
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
         best = workspace.apply(folder / "workspace", start) if start else base
-        agent.install_commands(folder / "workspace")
+        agent.install_commands(folder / "workspace", COMMANDS)
         state = {"id": folder.name, "target": target, "gpu": runner.gpu, "base": base, "best": best, "caps": caps,
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "sessions": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
@@ -242,7 +155,7 @@ class Campaign:
         store = open_store(runner.store)
         state = store.get(keys.state(folder.name))
         workspace.restore(folder / "workspace", store.get(keys.bundle(folder.name)))
-        agent.install_commands(folder / "workspace")
+        agent.install_commands(folder / "workspace", COMMANDS)
         (folder / "state.json").write_bytes(state)
         return cls(folder, runner)
 
@@ -272,35 +185,14 @@ class Campaign:
                 return
             stored = json.loads(self.store.get(key))
             stored |= {name: self.state[name] for name in self.SPEND if name in self.state}
-            self.store.put(key, json.dumps(stored | {"seconds": self.seconds()}, indent=1).encode())
-
-    @property
-    def notes(self) -> list[str]:
-        """The lines that the answer to the command of this thread starts with."""
-        return self.local.__dict__.setdefault("notes", [])
-
-    @property
-    def evaluated(self) -> str | None:
-        """The store prefix of the test that the command of this thread ran."""
-        return getattr(self.local, "evaluated", None)
-
-    @evaluated.setter
-    def evaluated(self, out: str | None) -> None:
-        self.local.evaluated = out
+            self.store.put(key, json.dumps(stored | {"seconds": self.budget.seconds()}, indent=1).encode())
 
     @contextmanager
     def on_gpu(self):
-        """Around a GPU run: the command of this thread lets the lock go until the run ends."""
-        held = getattr(self.local, "held", False)
-        self.running += 1
-        if held:
-            self.lock.release()
-        try:
+        """Around a GPU run: it counts as one in progress, and the command of this thread lets the lock go until the
+        run ends."""
+        with self.budget.gpu_run(), self.server.released():
             yield
-        finally:
-            if held:
-                self.lock.acquire()
-            self.running -= 1
 
     @property
     def one_arm(self) -> bool:
@@ -309,7 +201,7 @@ class Campaign:
     def turn(self, what: str, verdicts: tuple[str, ...] = ()) -> Turn:
         """The turn on the GPUs of a run, ``what``, whose expected time is the median time of the attempts of this
         campaign with one of ``verdicts``."""
-        times = [record["seconds"] for record in self.earlier + self.records
+        times = [record["seconds"] for record in self.current.earlier + self.current.records
                  if record.get("verdict") in verdicts and record.get("seconds")]
         return Turn(what, statistics.median(times) if times else None, self.waiting)
 
@@ -317,12 +209,8 @@ class Campaign:
         """Tells the command of this thread at once that its GPU run waits, and for what: the client prints the
         notice of its request when it appears."""
         text = wait_text(busy, self.runner.gpu, time.time())
-        if (request := getattr(self.local, "request", None)) is None:  # a run of the harness, between sessions
-            return print(text, flush=True)
-        notice = self.workspace / workspace.PRIVATE / "answers" / f"{request}.notice"
-        draft = notice.with_suffix(".notice.tmp")
-        draft.write_text((notice.read_text() if notice.exists() else "") + text + "\n")
-        draft.rename(notice)
+        if not self.server.notice(text):  # a run of the harness, between sessions
+            print(text, flush=True)
 
     def paid(self, *jobs: dict, turn: Turn | None = None) -> dict:
         """Runs jobs in one run and adds its cost to the campaign. Each job names the campaign, so its result does
@@ -331,42 +219,10 @@ class Campaign:
             run = self.runner.run([job | {"campaign": self.state["id"]}
                                    | ({"release_memory": True} if self.state.get("release_memory") else {})
                                    for job in jobs], turn or self.turn("a run of the harness"))
-        self.state["gpu_dollars"] += run.dollars
-        self.state["run_dollars"] = run.dollars
+        self.budget.pay(run)
         self.save()
         self.store_spend()
         return {"seconds": run.seconds, "dollars": run.dollars, "log": run.log}
-
-    def seconds(self) -> float:
-        """The time of the campaign: of its sessions, with the one in progress. A pause does not count."""
-        return self.state["seconds"] + (time.time() - self.started if self.started else 0.0)
-
-    def final_dollars(self) -> float:
-        """What the final measurement is expected to cost: the most that one test with a full stage has cost, in one
-        arm times the 2 ROUNDS loads of the final measurement. Until a test has run its full stage, a tenth of the GPU
-        cap."""
-        known = self.state.get("final_dollars")
-        return 0.1 * self.state["caps"]["gpu_dollars"] if known is None else known
-
-    def left(self) -> float:
-        """The GPU budget that is left for sessions: the cap, less the spend so far and the expected cost of the
-        final measurement, which runs after the loop and must fit in the cap too."""
-        return self.state["caps"]["gpu_dollars"] - self.state["gpu_dollars"] - self.final_dollars()
-
-    def spent(self) -> str | None:
-        """Why the agent's GPU commands run nothing more: what is left of the GPU budget for sessions does not pay
-        for one more run at the cost of the last one, or the time of the campaign is used. A GPU that costs nothing, as in a local
-        campaign, uses no budget, so even a cap of 0 lets it run."""
-        state, caps, left = self.state, self.state["caps"], self.left()
-        paid = self.runner.price > 0
-        # Each run in progress may cost as much as the last one.
-        if left < 0 or left < (state.get("run_dollars") or 0.0) * (1 + self.running) or (left == 0 and paid):
-            return "the GPU budget is used"
-        if self.seconds() >= caps["hours"] * 3600:
-            return "the time limit is reached"
-        if self.stop_requested():
-            return STOPPING
-        return None
 
     def stop_requested(self) -> bool:
         """Whether ``sinter stop --finish`` asked the campaign to end. The store is read at most every STOP_POLL_S."""
@@ -377,25 +233,6 @@ class Campaign:
                 if self.stop_id:
                     self.stop_seen = time.time()
         return self.stop_seen is not None
-
-    def ending(self) -> tuple[str, int] | None:
-        """The answer of a GPU command once the campaign is ending."""
-        why = self.spent()
-        return (ENDING.format(why=why[0].upper() + why[1:]), 1) if why else None
-
-    def stop_reason(self) -> str | None:
-        state, caps = self.state, self.state["caps"]
-        if why := self.spent():
-            return why
-        # The budget is also used when what is left does not pay for one more session at the mean cost so far.
-        # With less than that, the agent can start work and cannot test it.
-        if self.left() < state["gpu_dollars"] / max(1, state["sessions"]):
-            return "the GPU budget is used"
-        if state["agent_dollars"] >= caps["agent_dollars"]:
-            return "the agent budget is used"
-        if state["streak"] >= caps["max_failures_in_a_row"]:
-            return f"{caps['max_failures_in_a_row']} evaluations in a row kept no change"
-        return None
 
     def caches(self) -> dict:
         """The compile caches of the two arms, so that a load does not compile every kernel again.
@@ -424,8 +261,8 @@ class Campaign:
         run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, self.option,
                                        self.workload, **fields, **times),
                         turn=self.turn(f"{kind} {test}", verdicts))
-        self.evaluated = out
-        self.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
+        self.server.evaluated = out
+        self.server.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
         return test, out, read_result(self.runner.store, out), run
 
     def failure(self, out: str, arm: dict) -> str:
@@ -543,22 +380,22 @@ class Campaign:
         ``fields``."""
         parent = parent or self.state["best"]
         # A step of a project works on the direction of the project, unless this session named another.
-        direction = self.direction or (self.chain and self.open_project() or {}).get("direction")
+        direction = self.current.direction or (self.current.chain and self.projects.open() or {}).get("direction")
         record = {"id": attempt, "target": self.state["target"], "gpu": self.runner.gpu,
                   "campaign": self.state["id"], "created": time.strftime("%Y-%m-%d %H:%M:%S"),
                   "created_at": time.time(), "parent": parent, "commit": commit,
                   "hypothesis": hypothesis or workspace.subject(self.workspace, commit),
                   "verdict": verdict, "reasons": reasons, "decision": decision,
                   "seconds": run["seconds"], "dollars": run["dollars"], "special_note": None,
-                  "direction": direction, "workload": self.workload} | self.chain | fields
-        self.last_diff = workspace.diff(self.workspace, parent, commit)
-        write_attempt(self.store, record, self.last_diff)
-        self.records.append(record)
+                  "direction": direction, "workload": self.workload} | self.current.chain | fields
+        self.current.last_diff = workspace.diff(self.workspace, parent, commit)
+        write_attempt(self.store, record, self.current.last_diff)
+        self.current.records.append(record)
         return record
 
     def failed(self) -> None:
         """Counts a session that kept nothing. A step of a project counts when the project ends."""
-        if not self.stepped:
+        if not self.current.stepped:
             self.add_failure()
 
     def add_failure(self) -> None:
@@ -568,9 +405,10 @@ class Campaign:
         if self.state["streak"] % STRATEGY_EVERY == 0:
             self.state["strategy_due"] = True
 
-    def directions(self, final: bool = False) -> tuple[str, int]:
-        """Checks the list of directions that the agent wrote, and stores it. ``final``, at the end of the session,
-        stores a list with problems too, as long as it has a direction and this session stored no list."""
+    def directions(self, arguments: list[str] = (), final: bool = False) -> tuple[str, int]:
+        """Checks the list of directions that the agent wrote, and stores it. The command takes no ``arguments``.
+        ``final``, at the end of the session, stores a list with problems too, as long as it has a direction and this
+        session stored no list."""
         path = self.workspace / strategy.FILE
         text = path.read_text(errors="replace") if path.is_file() else ""
         found = strategy.problems(text) if text else [f"There is no file {strategy.FILE} in this folder."]
@@ -596,25 +434,25 @@ class Campaign:
         numbers = [direction["n"] for direction in lists[-1]["directions"]]
         if len(arguments) != 1 or not arguments[0].isdigit() or int(arguments[0]) not in numbers:
             return f"Name one direction of list {lists[-1]['n']}: a number from 1 to {max(numbers)}.", 1
-        self.direction = f"{lists[-1]['n']}.{arguments[0]}"
-        return f"This session works on direction {self.direction}. Its attempts are listed under it.", 0
+        self.current.direction = f"{lists[-1]['n']}.{arguments[0]}"
+        return f"This session works on direction {self.current.direction}. Its attempts are listed under it.", 0
 
     def write_handoff(self, arguments: list[str]) -> tuple[str, int]:
         """Keeps the agent's note for the next session. A second note replaces the first."""
         text = " ".join(arguments).strip()
         if not text:
             return 'Give the note: .harness/bin/handoff "<text>".', 1
-        self.handoff = text
+        self.current.handoff = text
         return "The handoff is saved. The next session reads it first.", 0
 
     def keep_handoff(self, report: dict) -> None:
         """Stores the note of this session for the next ones: the agent's, or else the session's closing message.
         A session that failed before it did anything, for example at a usage limit, leaves none."""
-        if not self.handoff and report.get("is_error") and not self.tests and not self.strategy:
+        if not self.current.handoff and report.get("is_error") and not self.current.tests and not self.current.strategy:
             return
         closing = " ".join(str(report.get("result") or "").split())
-        entry = {"session": self.state["sessions"] + 1, "by": "agent" if self.handoff else "closing message",
-                 "text": self.handoff or closing or "The session ended with no message."}
+        entry = {"session": self.state["sessions"] + 1, "by": "agent" if self.current.handoff else "closing message",
+                 "text": self.current.handoff or closing or "The session ended with no message."}
         self.state["handoffs"] = self.state.get("handoffs", []) + [entry]
 
     def handoffs(self) -> str:
@@ -628,105 +466,26 @@ class Campaign:
         return ("# The last handoff\n\nThe note that the last session left for you. Read it before you choose what to "
                 f"do, and do not check again what it says did not work.{older}\n\n" + handoff_text(kept[-1]))
 
-    def handoff_answer(self, arguments: list[str]) -> str:
-        """``kb handoffs [<session>]``: every handoff, newest first, or the one of a session."""
-        kept = self.state.get("handoffs", [])
-        if arguments:
-            found = [entry for entry in kept if [str(entry["session"])] == arguments]
-            return handoff_text(found[0]) if found else f"No handoff of session {' '.join(arguments)}."
-        return "\n\n".join(map(handoff_text, reversed(kept))) or "No handoff yet."
-
-    def plan(self) -> str:
-        """The section of the briefing on the current list of directions, with what happened to each since."""
-        lists = self.state.get("strategies", [])
-        if not lists:
-            return ""
-        listed = lists[-1]
-        text = self.store.get(keys.strategy(self.state["id"], listed["n"])).decode().strip()
-        mine = [record for record in attempts(self.store, self.state["target"])
-                if record.get("campaign") == self.state["id"]]
-        return (f"# Directions\n\nSession {listed['session']} wrote this ranked list of directions (list "
-                f"{listed['n']}). Choose a direction from it, or one of your own. When you work on one, run "
-                "`.harness/bin/direction <number>` before your test, so that the list shows how it ended. Any session "
-                f"can store a new list: write it to `{strategy.FILE}` and run `.harness/bin/directions`. "
-                f"`.harness/bin/kb strategy` shows the earlier lists.\n\n{text}\n\nThe attempts since, by "
-                f"direction:\n{strategy.progress(listed, mine, self.state.get('projects', []))}")
-
-    def earlier_lists(self) -> str:
-        """The lists of earlier strategy sessions for a strategy session: what happened to each direction, and the
-        whole of the latest list."""
-        lists = self.state.get("strategies", [])
-        if not lists:
-            return ""
-        mine = [record for record in attempts(self.store, self.state["target"])
-                if record.get("campaign") == self.state["id"]]
-        parts = ["# Earlier lists\n\nThe strategy sessions of this campaign wrote these lists before. Revise them: "
-                 "use what the attempts since have shown, drop or change the directions that failed, and add new "
-                 "ones. Do not write the same list again. `.harness/bin/kb strategy <list>` shows a whole list."]
-        projects = self.state.get("projects", [])
-        parts += [f"List {listed['n']}, from session {listed['session']}:\n"
-                  f"{strategy.progress(listed, mine, projects)}" for listed in lists]
-        latest = self.store.get(keys.strategy(self.state["id"], lists[-1]["n"])).decode().strip()
-        return "\n\n".join(parts + [f"The whole of list {lists[-1]['n']}:\n\n{latest}"])
-
-    # Projects: one large change that runs for many sessions.
-
-    def open_project(self) -> dict | None:
-        return next((project for project in self.state.get("projects", []) if project["status"] == "open"), None)
+    # Projects: one large change that runs for many sessions (``harness.projects``).
 
     def start_project(self, arguments: list[str]) -> tuple[str, int]:
-        """Opens a project from the files of this session. This session is its first step. An open project is
-        closed, and counts as one failure unless a test of it was kept."""
-        if (old := self.open_project()) and old["session"] == self.state["sessions"] + 1:
-            return f"This session opened project {old['name']!r}. Do its first step.", 1
-        if len(arguments) != 2 or not all(argument.strip() for argument in arguments):
-            return 'Give a name and a plan: .harness/bin/project "<name>" "<plan>".', 1
-        name, plan = (argument.strip() for argument in arguments)
-        if len(name) > 100 or len(plan) > 4000:
-            return "The name may have at most 100 characters, and the plan at most 4000.", 1
-        replaced = ""
-        if old:
-            replaced = (f" {self.leave(old, f'project {name!r} replaced it')} The files of its last step are still "
-                        "in this folder: to start from the current best, run `.harness/bin/git reset --hard` and "
-                        "`.harness/bin/git clean -fd`.")
-            self.last_diff = None  # the files of the open project are the new project's
-        project = {"id": new_id(), "name": name, "plan": plan, "direction": self.direction,
-                   "session": self.state["sessions"] + 1, "step": 0, "misses": 0, "last": None,
-                   "status": "open", "reason": None, "steps": []}
-        self.state.setdefault("projects", []).append(project)
-        self.chain, self.stepped = {"project": project["id"], "step": 1}, True
-        self.save()
-        return (f"Project {name!r} is open. This session is step 1 of {STEPS_PER_PROJECT}. Store its files with "
-                '.harness/bin/checkpoint <kinds> "<what this step did>", or test them with a full test.' + replaced), 0
+        text, code = self.projects.start(self.current, arguments)
+        if not code:
+            self.save()
+        return text, code
 
-    def begin_step(self) -> str:
-        """Makes this session the next step of the open project, with the files of its last step. Returns what
-        the briefing says about those files."""
-        project = self.open_project()
-        if not project:
-            return ""
-        self.chain, self.stepped = {"project": project["id"], "step": project["step"] + 1}, True
-        if not project["last"]:
-            return "No step of this project stored files. This step starts from the current best."
-        stored = keys.attempt(self.state["target"], project["last"])
-        last = json.loads(self.store.get(keys.record(stored)))
-        if last["verdict"] == "kept":
-            return f"The last step ended with a kept test, attempt {project['last']}: its files are the current best."
-        change = self.store.get(keys.change(stored)).decode()
-        if not change:
-            return f"The last step, attempt {project['last']}, changed no file. This step starts from the current best."
-        if not workspace.apply_diff(self.workspace, change):
-            return (f"The files of attempt {project['last']}, the last step, do not apply to the current best. Read "
-                    f"them with `.harness/bin/kb diff {project['last']}` and make the edits by hand.")
-        self.last_diff = change
-        return f"The files of attempt {project['last']}, the last step, are in this folder, not committed."
+    def close_project(self, arguments: list[str]) -> tuple[str, int]:
+        text, code = self.projects.close(self.current, arguments)
+        if not code:
+            self.save()
+        return text, code
 
     def checkpoint(self, arguments: list[str]) -> tuple[str, int]:
         """The quick stage on the files of a step of a project. It stores them when every image is correct."""
-        project = self.open_project()
-        if not project or self.chain.get("project") != project["id"]:
+        project, session = self.projects.open(), self.current
+        if not project or session.chain.get("project") != project["id"]:
             return 'A checkpoint is for a step of a project. Open one with .harness/bin/project "<name>" "<plan>".', 1
-        if ended := self.ending():
+        if ended := self.budget.ending():
             return ended
         kinds, what, wrong = self.named_kinds(arguments)
         if wrong:
@@ -735,17 +494,17 @@ class Campaign:
             return 'Say what this step did: .harness/bin/checkpoint <kinds> "<one sentence>".', 1
         commit = self.commit_files(what)
         if commit == self.state["best"]:
-            if not self.step_runs:
+            if not session.step_runs:
                 return ("Nothing to store. The files are the same as the current best. A step with no change of the "
                         "code needs a scratch run."), 1
             # A step of scratch runs only: there is nothing to test, and the sentence holds what the step found.
-            self.record(new_id(), commit, "checkpoint", [f"no change of the code; {self.step_runs} scratch runs"],
+            self.record(new_id(), commit, "checkpoint", [f"no change of the code; {session.step_runs} scratch runs"],
                         {}, {"seconds": 0.0, "dollars": 0.0}, what)
-            return (f"The checkpoint is stored, with no change of the code and no test: step {self.chain['step']} of "
-                    f"{STEPS_PER_PROJECT} of project {project['name']!r}."), 0
+            return (f"The checkpoint is stored, with no change of the code and no test: step "
+                    f"{session.chain['step']} of {STEPS_PER_PROJECT} of project {project['name']!r}."), 0
         if why := self.timed_best():
             return why, 1
-        self.tests += 1
+        session.tests += 1
         with scratch() as work:
             candidate = workspace.export(self.workspace, commit, Path(work) / "candidate")
             test, out, result, run = self.evaluate("checks", candidate, Path(work), groups=["practice"], kinds=kinds,
@@ -760,97 +519,9 @@ class Campaign:
                     "Fix the files and run checkpoint again."), 1
         self.record(test, commit, "checkpoint", [f"the {self.output}s of the quick stage are correct"],
                     {"practice": rows}, run, what)
-        return (f"{quick}\nThe checkpoint is stored: step {self.chain['step']} of {STEPS_PER_PROJECT} of project "
+        return (f"{quick}\nThe checkpoint is stored: step {session.chain['step']} of {STEPS_PER_PROJECT} of project "
                 f"{project['name']!r}. The files stay in this folder, committed. The next step starts from the files "
                 "that this step ends with."), 0
-
-    def close_step(self, project: dict, records: list[dict]) -> None:
-        """Adds the step of this session to the open project, with the attempts that it stored, and closes the
-        project when it is done. The next step starts from the files of the last attempt."""
-        verdicts = [record["verdict"] for record in records]
-        project["step"] = self.chain["step"]
-        dollars = self.state.get("scratch_dollars", 0.0) - self.step_paid
-        last = records[-1] if records else None
-        project["steps"].append({"step": self.chain["step"], "attempt": last and last["id"],
-                                 "outcome": ", ".join(verdicts) or "nothing stored",
-                                 "what": last["hypothesis"] if last else "", "scratch_runs": self.step_runs,
-                                 "scratch_dollars": dollars})
-        self.start_step()
-        if last:
-            project["last"] = last["id"]
-        correct = lambda record: all((record.get("decision", {}).get("correct") or {"none": False}).values())
-        if any(verdict in ("checkpoint", "kept") or (verdict == "rejected" and correct(record))
-               for verdict, record in zip(verdicts, records)):
-            project["misses"] = 0
-        elif not verdicts or any(verdict != "error" for verdict in verdicts):  # a harness failure is no fault
-            project["misses"] += 1
-        if project["misses"] >= PROJECT_MISSES:
-            self.end_project(project, f"{PROJECT_MISSES} steps in a row ended with no correct checkpoint")
-        elif project["step"] >= STEPS_PER_PROJECT:
-            self.end_project(project, f"it used its {STEPS_PER_PROJECT} steps")
-
-    def start_step(self) -> None:
-        """Counts the scratch runs of a step of a project from here."""
-        self.step_runs, self.step_paid = 0, self.state.get("scratch_dollars", 0.0)
-
-    def end_project(self, project: dict, reason: str) -> str:
-        """Closes a project. It counts as one failure unless a test of it was kept. Returns what the agent sees."""
-        project["status"], project["reason"] = ("kept" if project.get("kept") else "closed"), reason
-        if project["status"] == "kept":
-            return f"Project {project['name']!r} is closed. A test of it was kept."
-        self.add_failure()
-        return f"Project {project['name']!r} is closed, and counts as one evaluation with no kept change."
-
-    def step_records(self, project: dict) -> list[dict]:
-        return [record for record in self.records if record.get("project") == project["id"]]
-
-    def leave(self, project: dict, reason: str) -> str:
-        """Ends the open project during this session. A step of it that this session was, and that stored an
-        attempt, counts first."""
-        if self.chain.get("project") == project["id"] and (records := self.step_records(project)):
-            self.close_step(project, records)
-        self.chain = {}
-        self.start_step()
-        return self.end_project(project, reason) if project["status"] == "open" else (
-            f"Project {project['name']!r} is closed: {project['reason']}.")
-
-    def close_project(self, arguments: list[str]) -> tuple[str, int]:
-        """The agent ends the project of this session. The rest of the session is no step of a project."""
-        project = self.open_project()
-        if not project or self.chain.get("project") != project["id"]:
-            return "No project is open in this session.", 1
-        reason = " ".join(arguments).strip()
-        if not reason:
-            return 'Say why the project ends: .harness/bin/end-project "<why>".', 1
-        text = self.leave(project, reason)
-        self.save()
-        return f"{text} This session is no step of a project from now on.", 0
-
-    def end_step(self, lost: bool) -> None:
-        """Counts the step of a project that this session was. A session that failed and stored nothing, for
-        example at a usage limit, is no step."""
-        project = self.open_project()
-        if not project or self.chain.get("project") != project["id"]:
-            return
-        records = self.step_records(project)
-        if not (lost and not records):
-            self.close_step(project, records)
-
-    def project_plan(self, files: str) -> str:
-        """The section of the briefing on the open project. ``files`` says what this step starts from."""
-        project = self.open_project()
-        if not project:
-            return ""
-        direction = f", direction {project['direction']}" if project.get("direction") else ""
-        steps = "\n".join(f"- step {step['step']}, {step['outcome']}"
-                          + (f", attempt {step['attempt']}" if step["attempt"] else "")
-                          + (f", {step['scratch_runs']} scratch runs" if step.get("scratch_runs") else "")
-                          + (f": {step['what']}" if step["what"] else "") for step in project["steps"])
-        return (f"# The open project\n\nProject {project['name']!r}, opened in session {project['session']}"
-                f"{direction}. Its plan:\n\n{project['plan']}\n\nThis session is step {project['step'] + 1} of "
-                f"{STEPS_PER_PROJECT}. {files} Go on with the plan. Steps in a row with no correct checkpoint: "
-                f"{project['misses']} of {PROJECT_MISSES}.{' A test of it was kept.' if project.get('kept') else ''}"
-                f"\n\nThe steps so far:\n{steps or 'none'}")
 
     def named_kinds(self, arguments: list[str]) -> tuple[list[str], str, str]:
         """The kinds that the first words name (the first kind when none), the other words on one line, and what is
@@ -876,14 +547,15 @@ class Campaign:
         tested = workspace.head(self.workspace)  # the commit of a test that gave no verdict has the hypothesis
         commit = self.commit_files("unfinished work")
         # Files that the last attempt, or the attempt that a step started from, holds make no new attempt.
-        if commit != self.state["best"] and workspace.diff(self.workspace, self.state["best"], commit) != self.last_diff:
+        last = self.current.last_diff
+        if commit != self.state["best"] and workspace.diff(self.workspace, self.state["best"], commit) != last:
             named = workspace.subject(self.workspace, tested) if tested != self.state["best"] else None
             self.record(new_id(), commit, "unfinished", ["the session ended with these files untested"], {},
                         {"seconds": 0.0, "dollars": 0.0}, named)
 
     def test(self, arguments: list[str]) -> tuple[str, int]:
         """The quick stage on the kinds that the agent names, then every kind."""
-        if ended := self.ending():
+        if ended := self.budget.ending():
             return ended
         kinds, hypothesis, wrong = self.named_kinds(arguments)
         if wrong:
@@ -902,7 +574,7 @@ class Campaign:
         if key in self.testing:
             return ("A test of the same files against the same best is running. A test after it pools its runs with "
                     "that test's."), 1
-        self.tests += 1
+        self.current.tests += 1
         series = self.state.setdefault("series", {}).setdefault(key, [])
         pooled = [{"test": earlier["test"], "kinds": self.own_runs(earlier["test"])} for earlier in series]
         self.testing.add(key)
@@ -971,8 +643,8 @@ class Campaign:
             self.state |= {"best": commit, "streak": 0, "kept": self.state["kept"] + 1}
             if self.store.exists(cache):  # the compile cache of the candidate is the one of the new best
                 self.store.put(self.caches()["best"]["write"], self.store.get(cache))
-            self.kept = True
-            if project := self.chain and self.open_project():
+            self.current.kept = True
+            if project := self.current.chain and self.projects.open():
                 project["kept"] = True
             files = "This commit is the current best, and the next test measures against it."
         else:
@@ -994,7 +666,7 @@ class Campaign:
 
     def run_script(self, arguments: list[str]) -> tuple[str, int]:
         """Runs one script of the workspace on the GPU: no evaluation, no attempt. Its GPU time is paid."""
-        if ended := self.ending():
+        if ended := self.budget.ending():
             return ended
         cold = arguments[:1] == ["--cold"]
         arguments = arguments[cold:]
@@ -1010,9 +682,9 @@ class Campaign:
             if script.suffix != ".py" or not script.is_relative_to(code) or not script.is_file():
                 return (f"No script {arguments[0]}. Name a .py file in this folder, outside .harness/, by its path "
                         "from the top of the folder."), 1
-            self.scripts += 1
-            self.step_runs += 1
-            number, out = self.scripts, keys.run("scratch", self.state["target"], new_id())
+            self.current.scripts += 1
+            self.current.step_runs += 1
+            number, out = self.current.scripts, keys.run("scratch", self.state["target"], new_id())
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
             # The script reads the practice part of the originals.
             originals = base_job(self.state["target"], self.runner.gpu, self.option)["originals"]
@@ -1078,11 +750,7 @@ class Campaign:
 
     def charge_scratch(self, run, out: str, ran: bool = False) -> None:
         """Adds the GPU time of scratch runs to the campaign and to the spend records of the store."""
-        state = self.state
-        state["gpu_dollars"] += run.dollars
-        state["scratch_runs"] = state.get("scratch_runs", 0) + ran
-        state["scratch_seconds"] = state.get("scratch_seconds", 0.0) + run.seconds
-        state["scratch_dollars"] = state.get("scratch_dollars", 0.0) + run.dollars
+        self.budget.pay_scratch(run, ran)
         self.save()
         self.store_spend()
         with printed_failure(f"record ${run.dollars:.2f} of scratch spend"):
@@ -1090,9 +758,9 @@ class Campaign:
 
     def note(self, arguments: list[str]) -> tuple[str, int]:
         text = " ".join(arguments).strip()
-        if not self.records or not text:
+        if not self.current.records or not text:
             return 'A note needs an attempt from this session and a text: .harness/bin/note "<text>".', 1
-        key = keys.record(keys.attempt(self.state["target"], self.records[-1]["id"]))
+        key = keys.record(keys.attempt(self.state["target"], self.current.records[-1]["id"]))
         self.store.put(key, json.dumps(json.loads(self.store.get(key)) | {"special_note": text}, indent=1).encode())
         return "The note is saved.", 0
 
@@ -1150,104 +818,56 @@ class Campaign:
                 "each occurrence, and every operation and kernel, with its stage and its whole name. "
                 "`.harness/profiles/<kind>.json` holds the same numbers.")
 
+    def show_profile(self, arguments: list[str]) -> tuple[str, int]:
+        return self.profile_text() or "No profile yet.", 0
+
+    def query(self, arguments: list[str]) -> tuple[str, int]:
+        return kb.answer(arguments, self.store, self.state["target"], self.state["id"],
+                         self.state.get("handoffs", [])), 0
+
     def answer(self, request: dict) -> tuple[str, int]:
-        if self.strategy and request["command"] not in ("directions", "profile", "kb", "handoff"):
+        """The text and the exit code of one command of the agent."""
+        command = COMMANDS.get(request["command"])
+        if self.current.strategy and not (command and command.strategy):
             return ("This is a strategy session. It writes no code and runs no test: write the list of "
                     f"directions to {strategy.FILE} and run .harness/bin/directions."), 1
-        match request["command"]:
-            case "test":
-                return self.test(request["arguments"])
-            case "note":
-                return self.note(request["arguments"])
-            case "scratch":
-                return self.run_script(request["arguments"])
-            case "profile":
-                return self.profile_text() or "No profile yet.", 0
-            case "kb" if request["arguments"][:1] == ["handoffs"]:
-                return self.handoff_answer(request["arguments"][1:]), 0
-            case "kb":
-                return kb.answer(request["arguments"], self.store, self.state["target"], self.state["id"]), 0
-            case "direction":
-                return self.choose_direction(request["arguments"])
-            case "handoff":
-                return self.write_handoff(request["arguments"])
-            case "project":
-                return self.start_project(request["arguments"])
-            case "checkpoint":
-                return self.checkpoint(request["arguments"])
-            case "end-project":
-                return self.close_project(request["arguments"])
-            case "directions":
-                return self.directions()
-        return "Unknown command.", 1
-
-    def serve(self) -> None:
-        """Starts to answer each request that the agent's commands have left in the workspace, each in a thread of its
-        own, so that a command does not wait for the GPU run of another."""
-        for path in sorted((self.workspace / workspace.PRIVATE / "requests").glob("*.json")):
-            if path.name not in self.answering:
-                self.answering[path.name] = threading.Thread(target=self.reply, args=(path,), daemon=True)
-                self.answering[path.name].start()
-
-    def served(self) -> None:
-        """Waits until every command that has started has its answer."""
-        for thread in list(self.answering.values()):
-            thread.join()
-
-    def reply(self, path: Path) -> None:
-        """Answers one request."""
-        home = self.workspace / workspace.PRIVATE
-        with self.lock:
-            self.local.held, self.local.notes, self.local.request, self.evaluated = True, [], path.stem, None
-            try:
-                text, code = self.answer(json.loads(path.read_text()))
-            except (HarnessError, SystemExit) as error:  # a failure with a message for the user
-                text, code = f"The harness failed: {error}", 1
-            except Exception as error:  # the agent gets an answer in every case, so its command never hangs
-                text, code = f"The harness failed: {error!r}", 1
-            finally:
-                self.local.held = False
-            text = "\n".join(self.notes + [text])
-            if self.evaluated:
-                with printed_failure(f"store the answer of {self.evaluated}"):
-                    self.store.put(keys.answer(self.evaluated), text.encode())
-            draft = home / "answers" / f"{path.stem}.tmp"
-            draft.write_text(json.dumps({"text": text, "code": code}))
-            draft.rename(draft.with_suffix(".json"))
-            path.unlink()
+        if not command:
+            return "Unknown command.", 1
+        return command.answer(self, request["arguments"])
 
     # The loop.
 
     def session(self, model: str | None = None, arguments: list[str] | None = None, effort: str | None = None) -> dict:
         """One session of the agent. Returns what the session reported."""
         workspace.reset(self.workspace, self.state["best"])
-        self.records, self.kept, self.tests, self.chain, self.stepped, self.direction = [], False, 0, {}, False, None
-        self.last_diff = self.handoff = None
-        self.strategy = bool(self.state.get("strategy_due"))
-        agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
-        self.scripts, self.answering = 0, {}
-        self.start_step()
+        self.current = Session(strategy=bool(self.state.get("strategy_due")))
+        # A campaign that continues gets the commands as they are now.
+        agent.install_commands(self.workspace, COMMANDS)
+        self.server.answering = {}
+        self.projects.start_step(self.current)
         shutil.rmtree(self.workspace / workspace.PRIVATE / "scratch", ignore_errors=True)
         (self.workspace / strategy.FILE).unlink(missing_ok=True)  # git ignores it, so a reset leaves it
-        started = self.started = time.time()  # the time of the session includes the profile of the best
+        started = self.budget.started = time.time()  # the time of the session includes the profile of the best
         if self.state.get("profile_commit") != self.state["best"]:
             self.profile_best()
-        if not self.strategy:  # before the session, so that its first test does not wait for it
+        if not self.current.strategy:  # before the session, so that its first test does not wait for it
             self.timed_best()
         self.write_profiles()
         records = [record for record in attempts(self.store, self.state["target"])
                    if (record.get("workload") or DEFAULT) == self.workload]  # the attempts of this workload only
-        self.earlier = [record for record in records if record.get("campaign") == self.state["id"]]
+        self.current.earlier = [record for record in records if record.get("campaign") == self.state["id"]]
         # The session ends at the latest after SESSION_S, or GRACE_S after the time of the campaign is used.
-        session_s = min(SESSION_S, max(0.0, self.state["caps"]["hours"] * 3600 - self.seconds()) + GRACE_S)
-        if self.strategy:
+        session_s = min(SESSION_S, max(0.0, self.state["caps"]["hours"] * 3600 - self.budget.seconds()) + GRACE_S)
+        if self.current.strategy:
+            earlier = [self.handoffs(), strategy.earlier_lists(self.state, self.store)]
             page = strategy_briefing(self.state, records, self.profile_text(), self.limits, self.rule,
-                                     "\n\n".join(filter(None, [self.handoffs(), self.earlier_lists()])), session_s)
+                                     "\n\n".join(filter(None, earlier)), session_s)
         else:
-            files = self.begin_step()
-            plan = "\n\n".join(filter(None, [self.handoffs(), self.plan(), self.project_plan(files)]))
-            page = briefing(self.state, records, self.profile_text(), self.limits, self.rule, plan,
-                            warm=self.runner.warm, shared=self.runner.shared, session_s=session_s)
+            files = self.projects.begin_step(self.current)
+            plan = [self.handoffs(), strategy.plan(self.state, self.store), self.projects.plan(files)]
+            page = briefing(self.state, records, self.profile_text(), self.limits, self.rule,
+                            "\n\n".join(filter(None, plan)), warm=self.runner.warm, shared=self.runner.shared,
+                            session_s=session_s)
         log = self.folder / "sessions" / f"{self.state['sessions'] + 1:03d}.json"
         log.parent.mkdir(exist_ok=True)
         log.with_suffix(".briefing.md").write_text(page)
@@ -1264,7 +884,7 @@ class Campaign:
         failed = report["is_error"] and not ended
         # A failed session that cost nothing, before any session of this process worked, never reached the model:
         # for example the login cannot use the model. Waiting would not help, so ``run`` stops.
-        unstarted = failed and not report["dollars"] and not self.tests and not self.worked
+        unstarted = failed and not report["dollars"] and not self.current.tests and not self.worked
         self.worked = self.worked or report["dollars"] > 0
         if message := self.nudge(report, deadline):
             # The session ended with nothing to show. It is resumed once, with the same caps, and its log gets both
@@ -1279,12 +899,12 @@ class Campaign:
             self.state["agent_dollars"] += report["dollars"]
             report = first | report | {"nudged": True, "dollars": first["dollars"] + report["dollars"]}
             failed = report["is_error"]
-        if self.strategy:
+        if self.current.strategy:
             self.directions(final=True)
             stored = self.listed(self.state.get("strategies", []))
         self.keep_handoff(report)
         self.state["sessions"] += 1
-        if self.strategy:
+        if self.current.strategy:
             self.state.setdefault("strategy_sessions", []).append(self.state["sessions"])
             # A strategy session is no evaluation. One that failed with no list, for example at a usage limit, runs
             # again after the wait.
@@ -1293,17 +913,18 @@ class Campaign:
                 self.state["strategy_due"] = False
         else:
             self.keep_unfinished()
-            lost = failed and not self.tests
+            lost = failed and not self.current.tests
             # A session that failed before it ran a test, for example at a usage limit, is no failure of a change.
-            if not lost and not self.kept:
+            if not lost and not self.current.kept:
                 self.failed()  # a session with no kept test counts as one evaluation with no kept change
-            self.end_step(lost)
+            self.projects.end_step(self.current, lost)
         workspace.reset(self.workspace, self.state["best"])
         self.state["seconds"] += time.time() - started
-        self.started = None
+        self.budget.started = None
         self.backup()
-        return report | {"seconds": time.time() - started, "attempts": [record["id"] for record in self.records],
-                         "unstarted": unstarted, "lost": lost}
+        return report | {"seconds": time.time() - started,
+                         "attempts": [record["id"] for record in self.current.records], "unstarted": unstarted,
+                         "lost": lost}
 
     def watch(self, process, deadline: float) -> bool:
         """Answers the agent's commands until its session ends, or until the deadline. After a stop request the
@@ -1311,32 +932,32 @@ class Campaign:
         while process.poll() is None and time.time() < deadline:
             if self.stop_requested():
                 deadline = min(deadline, self.stop_seen + GRACE_S)
-            self.serve()
+            self.server.serve()
             time.sleep(0.05)
         ended = process.poll() is None
         if ended:
             process.terminate()
             process.wait()
-        self.serve()
-        self.served()
+        self.server.serve()
+        self.server.served()
         return ended
 
     def nudge(self, report: dict, deadline: float) -> str:
         """The message that resumes a session that ended with nothing: in an ordinary session no verdict, no
         checkpoint and no open project; in a strategy session no list. Empty when there is none to send."""
-        if report.get("is_error") or self.stop_reason() or deadline - time.time() < NUDGE_MIN_S:
+        if report.get("is_error") or self.budget.stop_reason() or deadline - time.time() < NUDGE_MIN_S:
             return ""
-        if self.strategy:
+        if self.current.strategy:
             listed = self.listed(self.state.get("strategies", [])) or (self.workspace / strategy.FILE).exists()
             return "" if listed else STRATEGY_NUDGE
-        return "" if self.records or self.open_project() else NUDGE
+        return "" if self.current.records or self.projects.open() else NUDGE
 
     def run(self, max_sessions: int | None = None) -> str:
         """Runs sessions until a cap stops the campaign, with the model and the effort of the campaign. A state stored
         before it held them runs at the backend's. Returns the reason."""
         model, effort = self.state.get("model"), self.state.get("effort")
         done, self.state["stopped"], wait = 0, None, False
-        while not (reason := self.stop_reason()):
+        while not (reason := self.budget.stop_reason()):
             if max_sessions is not None and done >= max_sessions:
                 reason = f"{max_sessions} sessions are done"
                 break
@@ -1396,3 +1017,12 @@ class Campaign:
         self.state["final"] = {"out": out, "decision": decide(result, self.limits, self.rule)}
         self.backup()
         return self.state["final"]
+
+
+# The agent's commands, by name. Each is a copy of ``harness/client.py`` in the workspace.
+COMMANDS = {"test": Command(Campaign.test), "profile": Command(Campaign.show_profile, strategy=True),
+            "kb": Command(Campaign.query, strategy=True), "note": Command(Campaign.note),
+            "scratch": Command(Campaign.run_script), "directions": Command(Campaign.directions, strategy=True),
+            "direction": Command(Campaign.choose_direction), "project": Command(Campaign.start_project),
+            "checkpoint": Command(Campaign.checkpoint), "end-project": Command(Campaign.close_project),
+            "handoff": Command(Campaign.write_handoff, strategy=True)}

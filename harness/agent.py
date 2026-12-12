@@ -11,12 +11,11 @@ import os
 import pwd
 import shutil
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 
 from harness.workspace import PRIVATE
 
-COMMANDS = ("test", "profile", "kb", "note", "scratch", "directions", "direction", "project", "checkpoint",
-            "end-project", "handoff")
 # The hosts that a shell command can reach: code, packages, papers and documentation. Claude Code has no setting
 # that opens every host to the sandbox.
 SHELL_DOMAINS = ["github.com", "*.github.com", "*.githubusercontent.com", "pypi.org", "files.pythonhosted.org",
@@ -29,12 +28,13 @@ KEPT = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "T
 USER_ENV = "HARNESS_AGENT_USER"
 
 
-def install_commands(workspace: Path) -> None:
+def install_commands(workspace: Path, commands: Iterable[str]) -> None:
+    """Puts the harness's commands, named by ``commands``, in the workspace."""
     home = workspace / PRIVATE
     shutil.rmtree(home / "bin", ignore_errors=True)  # a campaign that continues in its folder drops old commands
     for folder in ("bin", "requests", "answers"):
         (home / folder).mkdir(parents=True, exist_ok=True)
-    for command in COMMANDS:
+    for command in commands:
         shutil.copy(Path(__file__).parent / "client.py", home / "bin" / command)
         (home / "bin" / command).chmod(0o755)
     # Claude Code removes GIT_CONFIG_GLOBAL from a shell command's environment, and the sandbox cannot read the

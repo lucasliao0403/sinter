@@ -14,12 +14,13 @@ from test_caches import CACHING
 from harness import keys, workspace
 from harness.adapter import starting_code
 from harness.backends import claude
-from harness.campaign import STOPPING, Campaign, printed_failure, scratch
+from harness.budget import STOPPING
+from harness.campaign import Campaign, scratch
 from harness.cases import dumps
 from harness.cli import main
 from harness.compare import Limits
 from harness.config import GPU_DOLLARS_PER_SECOND, ROUNDS
-from harness.errors import HarnessError
+from harness.errors import HarnessError, printed_failure
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
 from harness.records import attempts
@@ -94,7 +95,7 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert "One profiled output of your commit, next to the profile of the best from the start of the session: kind " \
            "1, 96x96" in report["tested"]
     assert "stage step" in report["tested"] and "kb profile" in report["tested"]
-    assert "No kind 9" in report["unknown"] and campaign.tests == 1
+    assert "No kind 9" in report["unknown"] and campaign.current.tests == 1
     assert "Nothing to test. The files are the same as the current best." in report["again"]
     assert "fakemodel.py" in report["diff"] and "Give your hypothesis" in report["no_hypothesis"]
     assert state["best"] == workspace.head(campaign.workspace) != state["base"]
@@ -242,7 +243,7 @@ def test_a_session_with_no_submit_counts_as_a_failure_in_a_row(campaign):
 
 def test_the_gpu_budget_stops_a_campaign(campaign):
     campaign.state["gpu_dollars"] = 10.0
-    assert campaign.stop_reason() == "the GPU budget is used" and campaign.test([])[1] == 1
+    assert campaign.budget.stop_reason() == "the GPU budget is used" and campaign.test([])[1] == 1
 
 
 @pytest.mark.parametrize("two_arms", [False, True])
@@ -252,7 +253,7 @@ def test_the_final_measurement_fits_in_the_gpu_cap(campaign, tmp_path, two_arms)
     campaign.state["caps"]["gpu_dollars"] = cap
     # each run costs this
     campaign.runner.run = lambda jobs, *turn: replace(local(jobs, *turn), dollars=3.0 if two_arms else 1.0)
-    assert campaign.final_dollars() == cap / 10  # a tenth of the cap, before any test has run its full stage
+    assert campaign.budget.final_dollars() == cap / 10  # a tenth of the cap, before any test has run its full stage
     report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
                       "out['kept'] = run('.harness/bin/test', '1', 'compute each row once')\n"
                       f"edit({FEWER_STEPS[0]!r}, {FEWER_STEPS[1]!r})\n"
@@ -260,7 +261,7 @@ def test_the_final_measurement_fits_in_the_gpu_cap(campaign, tmp_path, two_arms)
     # In two arms the first profile and the test cost $6, and the final measurement is expected to cost what the test
     # did. In one arm the profile, the times of the best and the test cost $3, and the final measurement loads each
     # version alone ROUNDS times: 2 ROUNDS times what the test cost.
-    assert "Verdict: kept." in report["kept"] and campaign.final_dollars() == (3.0 if two_arms else 2 * ROUNDS)
+    assert "Verdict: kept." in report["kept"] and campaign.budget.final_dollars() == (3.0 if two_arms else 2 * ROUNDS)
     assert report["refused"].startswith("The GPU budget is used")
     assert campaign.state["gpu_dollars"] == (6.0 if two_arms else 3.0)
     assert campaign.run() == "the GPU budget is used"
@@ -272,7 +273,7 @@ def test_the_stored_state_shows_the_gpu_spend_during_a_session(campaign):
     campaign.backup()
     local = campaign.runner.run
     campaign.runner.run = lambda jobs, *turn: replace(local(jobs, *turn), dollars=3.0)
-    campaign.started = time.time() - 60  # a session in progress
+    campaign.budget.started = time.time() - 60  # a session in progress
     campaign.profile_best()
     stored = json.loads(campaign.store.get(keys.state("fake-1")))
     assert stored["gpu_dollars"] == stored["run_dollars"] == 3.0 and stored["seconds"] >= 60
@@ -285,9 +286,9 @@ def test_the_stored_state_shows_the_gpu_spend_during_a_session(campaign):
 
 def test_a_gpu_cap_of_0_stops_a_paid_campaign_and_not_a_free_one(campaign):
     campaign.state["caps"]["gpu_dollars"] = 0.0
-    assert campaign.stop_reason() is None and campaign.spent() is None  # a local run costs $0
+    assert campaign.budget.stop_reason() is None and campaign.budget.spent() is None  # a local run costs $0
     campaign.runner.gpu = "L40S"
-    assert campaign.stop_reason() == "the GPU budget is used"
+    assert campaign.budget.stop_reason() == "the GPU budget is used"
 
 
 def test_the_gpu_commands_refuse_once_the_budget_or_the_time_is_used(campaign):
@@ -296,17 +297,17 @@ def test_the_gpu_commands_refuse_once_the_budget_or_the_time_is_used(campaign):
     assert code == 1 and text.startswith("The GPU budget is used, so the campaign is ending") and "handoff" in text
     assert campaign.answer({"command": "checkpoint", "arguments": ["1", "a step"]})[1] == 1
     campaign.state |= {"gpu_dollars": 0.0, "seconds": 3000.0}
-    assert campaign.spent() is None
-    campaign.started = time.time() - 600  # a session in progress brings the campaign to its hour
+    assert campaign.budget.spent() is None
+    campaign.budget.started = time.time() - 600  # a session in progress brings the campaign to its hour
     assert campaign.answer({"command": "scratch", "arguments": ["x.py"]})[0].startswith("The time limit is reached")
-    assert campaign.stop_reason() == "the time limit is reached"
+    assert campaign.budget.stop_reason() == "the time limit is reached"
 
 
 def test_a_gpu_run_in_progress_counts_toward_the_budget(campaign):
     campaign.state |= {"gpu_dollars": 7.5, "run_dollars": 1.0}  # $1.50 is left, and the last run cost $1
-    assert campaign.spent() is None
-    campaign.running = 1  # a run in progress may cost $1 too
-    assert campaign.spent() == "the GPU budget is used"
+    assert campaign.budget.spent() is None
+    campaign.budget.running = 1  # a run in progress may cost $1 too
+    assert campaign.budget.spent() == "the GPU budget is used"
 
 
 def test_a_session_ends_soon_after_the_time_of_the_campaign_is_used(campaign, monkeypatch):
@@ -355,16 +356,16 @@ def test_a_stop_request_ends_the_session_as_the_time_limit_does_and_then_the_cam
     assert campaign.state["handoffs"][-1]["text"] == "stopped before the change"
     assert campaign.state["stopped"] == STOPPING and campaign.state["saved"]
     assert campaign.state["stops_handled"] == ["stop-1"]
-    assert campaign.stop_reason() is None  # a campaign that continues does not stop at once on the same request
+    assert campaign.budget.stop_reason() is None  # a campaign that continues does not stop at once on the same request
     request.write_text('{"id": "stop-2"}')
-    assert campaign.stop_reason() == STOPPING
+    assert campaign.budget.stop_reason() == STOPPING
 
 
 def test_a_stop_request_is_read_from_the_store_at_most_every_poll(campaign, monkeypatch):
     looked = []
     exists = campaign.store.exists
     monkeypatch.setattr(campaign.store, "exists", lambda key: looked.append(key) or exists(key))
-    assert campaign.spent() is None and campaign.spent() is None and len(looked) == 1
+    assert campaign.budget.spent() is None and campaign.budget.spent() is None and len(looked) == 1
     campaign.store.put(keys.stop(campaign.state["id"]), b'{"id": "stop-1"}')
     campaign.stop_looked = 0.0
     text, code = campaign.answer({"command": "test", "arguments": ["1", "a change"]})
@@ -374,11 +375,11 @@ def test_a_stop_request_is_read_from_the_store_at_most_every_poll(campaign, monk
 def test_a_gpu_budget_that_cannot_pay_for_one_more_session_stops_a_campaign(campaign):
     cap = campaign.state["caps"]["gpu_dollars"]
     campaign.state |= {"sessions": 10, "gpu_dollars": 0.5 * cap}  # a session costs a twentieth of the budget
-    assert campaign.stop_reason() is None
+    assert campaign.budget.stop_reason() is None
     campaign.state["gpu_dollars"] = 0.94 * cap  # 6% is left, and a session costs 9.4%
-    assert campaign.stop_reason() == "the GPU budget is used"
+    assert campaign.budget.stop_reason() == "the GPU budget is used"
     campaign.state |= {"sessions": 0, "gpu_dollars": 0.2 * cap}  # the first profile, before any session
-    assert campaign.stop_reason() is None
+    assert campaign.budget.stop_reason() is None
 
 
 # A scripted agent for the tests of a change that takes several sessions. ``body`` is Python that uses ``run``
@@ -705,7 +706,7 @@ def test_a_project_runs_past_four_steps_and_goes_on_after_a_kept_test(campaign, 
                     "out['tested'] = run('.harness/bin/test', '1', 'blur each row once')")
     assert "Verdict: kept." in kept["tested"] and "# step 5" in kept["source"]
     assert project["status"] == "open" and project["kept"] and project["step"] == 6 and campaign.state["kept"] == 1
-    assert "# step 5" in (campaign.workspace / "fakemodel.py").read_text() and campaign.open_project() is project
+    assert "# step 5" in (campaign.workspace / "fakemodel.py").read_text() and campaign.projects.open() is project
     ended = scripted(campaign, tmp_path, "out['start'] = source.read_text()\n"
                      "out['empty'] = run('.harness/bin/end-project')\n"
                      "out['ended'] = run('.harness/bin/end-project', 'the plan is done')")
@@ -714,7 +715,7 @@ def test_a_project_runs_past_four_steps_and_goes_on_after_a_kept_test(campaign, 
     assert "if True" in ended["start"] and "Say why" in ended["empty"]
     assert "Project 'one pass' is closed. A test of it was kept." in ended["ended"]
     assert project["status"] == "kept" and project["reason"] == "the plan is done" and project["step"] == 6
-    assert campaign.state["streak"] == 0 and not campaign.open_project()
+    assert campaign.state["streak"] == 0 and not campaign.projects.open()
     scripted(campaign, tmp_path, "pass")
     assert "# The open project" not in (campaign.folder / "sessions" / "008.briefing.md").read_text()
     assert campaign.state["streak"] == 1
@@ -737,7 +738,7 @@ def test_a_project_whose_checkpoints_fail_is_closed_as_one_failure(campaign, tmp
 
 def test_a_project_at_its_step_limit_counts_as_one_failure(campaign, tmp_path, monkeypatch):
     campaign.state["caps"]["max_failures_in_a_row"] = 10
-    monkeypatch.setattr("harness.campaign.STEPS_PER_PROJECT", 2)
+    monkeypatch.setattr("harness.projects.STEPS_PER_PROJECT", 2)
     step(campaign, tmp_path, 1, "run('.harness/bin/project', 'first', 'a plan')")
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
     campaign.session(arguments=ends(is_error=True, result="limit"))
@@ -746,7 +747,7 @@ def test_a_project_at_its_step_limit_counts_as_one_failure(campaign, tmp_path, m
     (first,) = campaign.state["projects"]
     assert first["status"] == "closed" and "used its 2 steps" in first["reason"] and campaign.state["streak"] == 1
     campaign.session(arguments=ends())  # an ordinary session again
-    assert campaign.state["streak"] == 2 and not campaign.open_project()
+    assert campaign.state["streak"] == 2 and not campaign.projects.open()
 
 
 def test_a_new_project_closes_the_open_one_as_one_failure(campaign, tmp_path):
@@ -839,7 +840,7 @@ def test_a_project_step_of_scratch_runs_only_ends_with_a_checkpoint(campaign, tm
     assert "needs a scratch run" in first["none"] and "Exit code 0" in first["ran"]
     assert "stored, with no change of the code and no test: step 1 of 15" in first["end"]
     (project,) = campaign.state["projects"]
-    assert project["misses"] == 0 and project["steps"][0]["outcome"] == "checkpoint" and campaign.tests == 0
+    assert project["misses"] == 0 and project["steps"][0]["outcome"] == "checkpoint" and campaign.current.tests == 0
     second = step(campaign, tmp_path, 2)
     assert "step 2 of 15" in second["end"] and project["misses"] == 0
     page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
@@ -1057,7 +1058,7 @@ def test_a_test_in_one_arm_that_cannot_time_the_best_says_so_and_runs_nothing(ca
     report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
                       "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
     assert report["tested"].startswith("The harness could not time the current best, which a test compares with: "
-                                       "no GPU left.") and campaign.tests == 0
+                                       "no GPU left.") and campaign.current.tests == 0
     assert campaign.state["best"] == campaign.state["base"]
 
 

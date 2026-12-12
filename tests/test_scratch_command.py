@@ -150,7 +150,7 @@ def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campa
     import threading
     import time
     from harness import machine
-    from harness.campaign import wait_text
+    from harness.texts import wait_text
 
     monkeypatch.setenv(machine.DATA_ENV, str(campaign.folder / "data"))
     (campaign.workspace / "scratch").mkdir()
@@ -159,7 +159,7 @@ def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campa
     request = campaign.workspace / ".harness" / "requests" / "r1.json"
     request.write_text(json.dumps({"command": "scratch", "arguments": ["scratch/probe.py"]}))
     with machine.hold_gpus(turn=machine.Turn("test 1a2b", 600.0)):
-        waiter = threading.Thread(target=campaign.reply, args=(request,))
+        waiter = threading.Thread(target=campaign.server.reply, args=(request,))
         waiter.start()
         while not (answers / "r1.notice").exists():
             time.sleep(0.05)
@@ -180,9 +180,9 @@ def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campa
 
 
 def test_the_expected_time_of_a_test_is_the_median_of_the_tests_of_its_campaign(campaign):
-    campaign.earlier = [{"verdict": "kept", "seconds": 100.0}, {"verdict": "rejected", "seconds": 300.0},
-                        {"verdict": "checkpoint", "seconds": 40.0}, {"verdict": "unfinished", "seconds": 0.0}]
-    campaign.records = [{"verdict": "rejected", "seconds": 250.0}]
+    campaign.current.earlier = [{"verdict": "kept", "seconds": 100.0}, {"verdict": "rejected", "seconds": 300.0},
+                                {"verdict": "checkpoint", "seconds": 40.0}, {"verdict": "unfinished", "seconds": 0.0}]
+    campaign.current.records = [{"verdict": "rejected", "seconds": 250.0}]
     assert campaign.turn("test 1", ("kept", "rejected")).expected_s == 250.0
     assert campaign.turn("checkpoint 2", ("checkpoint",)).expected_s == 40.0
     assert campaign.turn("scratch run 1").expected_s is None
@@ -198,7 +198,7 @@ def test_a_command_gets_an_answer_when_the_harness_exits(campaign, monkeypatch, 
     (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
     request = campaign.workspace / ".harness" / "requests" / "r1.json"
     request.write_text(json.dumps({"command": "scratch", "arguments": ["scratch/probe.py"]}))
-    campaign.reply(request)
+    campaign.server.reply(request)
     answer = json.loads((campaign.workspace / ".harness" / "answers" / "r1.json").read_text())
     assert answer["code"] == 1 and answer["text"].endswith(
         "The harness failed: The user of the code under test cannot read scratch/probe.py.")

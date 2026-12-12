@@ -56,6 +56,17 @@ def write_attempt(store, record: dict, diff: str) -> None:
     store.put(keys.record(out), json.dumps(record, indent=1).encode())
 
 
+def gain(record: dict) -> float | None:
+    """The gain over the best that the test of an attempt measured, or None when it measured none."""
+    return record.get("decision", {}).get("speed", {}).get("improvement")
+
+
+def all_correct(record: dict) -> bool | None:
+    """Whether the test of an attempt found every output correct, or None when it judged no output."""
+    correct = record.get("decision", {}).get("correct")
+    return all(correct.values()) if correct else None
+
+
 def attempts(store, target: str) -> list[dict]:
     found = [key for key in store.keys(keys.attempt(target)) if key.endswith("/record.json")]
     return [json.loads(store.get(key)) for key in found]

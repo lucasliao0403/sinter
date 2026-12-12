@@ -18,6 +18,7 @@ from pathlib import Path
 from harness import keys, records
 from harness.profiler import comparison, read_test_profiles
 from harness.config import ROOT
+from harness.texts import handoff_text
 from harness.workload import DEFAULT
 
 PAGES = ROOT / "knowledge"
@@ -142,7 +143,16 @@ def strategy(store, campaign: str, number: str | None = None) -> str:
     return "\n\n".join(lists) or "No strategy session has stored a list yet."
 
 
-def answer(arguments: list[str], store, target: str, campaign: str = "") -> str:
+def handoffs(kept: list[dict], session: list[str]) -> str:
+    """Every handoff of a campaign, newest first, or the one of the session that ``session`` names."""
+    if session:
+        found = [entry for entry in kept if [str(entry["session"])] == session]
+        return handoff_text(found[0]) if found else f"No handoff of session {' '.join(session)}."
+    return "\n\n".join(map(handoff_text, reversed(kept))) or "No handoff yet."
+
+
+def answer(arguments: list[str], store, target: str, campaign: str = "", kept: list[dict] = ()) -> str:
+    """``kept`` holds the handoffs of the campaign."""
     match arguments:
         case ["index"]:
             return index()
@@ -160,4 +170,6 @@ def answer(arguments: list[str], store, target: str, campaign: str = "") -> str:
             return profile(store, target, test)
         case ["strategy", *number] if len(number) <= 1:
             return strategy(store, campaign, *number)
+        case ["handoffs", *session]:
+            return handoffs(list(kept), session)
     return __doc__

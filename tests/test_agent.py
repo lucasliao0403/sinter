@@ -115,7 +115,7 @@ def test_a_command_prints_a_notice_of_the_harness_at_once_and_then_the_answer(tm
     import sys
     import time
 
-    agent.install_commands(tmp_path)
+    agent.install_commands(tmp_path, ["scratch"])
     home = tmp_path / ".harness"
     command = subprocess.Popen([sys.executable, str(home / "bin" / "scratch"), "x.py"], stdout=subprocess.PIPE,
                                text=True)

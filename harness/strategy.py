@@ -8,6 +8,9 @@ attempt that works on a direction names it as ``<list>.<direction>``, for exampl
 import re
 from collections import Counter
 
+from harness import keys
+from harness.records import all_correct, attempts, gain
+
 FILE = "directions.md"
 FIELDS = ("What", "Where the time is", "Expected gain", "Why not done yet", "Risk", "Sessions")
 LIMITS = (2, 8)  # the fewest and the most directions in one list
@@ -48,9 +51,43 @@ def entry(number: int, session: int, text: str) -> dict:
             "directions": [{"n": direction["n"], "title": direction["title"]} for direction in parse(text)]}
 
 
+def plan(state: dict, store) -> str:
+    """The section of the briefing on the current list of directions of a campaign, with what happened to each
+    since."""
+    lists = state.get("strategies", [])
+    if not lists:
+        return ""
+    listed = lists[-1]
+    text = store.get(keys.strategy(state["id"], listed["n"])).decode().strip()
+    mine = [record for record in attempts(store, state["target"]) if record.get("campaign") == state["id"]]
+    return (f"# Directions\n\nSession {listed['session']} wrote this ranked list of directions (list "
+            f"{listed['n']}). Choose a direction from it, or one of your own. When you work on one, run "
+            "`.harness/bin/direction <number>` before your test, so that the list shows how it ended. Any session "
+            f"can store a new list: write it to `{FILE}` and run `.harness/bin/directions`. "
+            f"`.harness/bin/kb strategy` shows the earlier lists.\n\n{text}\n\nThe attempts since, by "
+            f"direction:\n{progress(listed, mine, state.get('projects', []))}")
+
+
+def earlier_lists(state: dict, store) -> str:
+    """The lists of earlier strategy sessions of a campaign for a strategy session: what happened to each direction,
+    and the whole of the latest list."""
+    lists = state.get("strategies", [])
+    if not lists:
+        return ""
+    mine = [record for record in attempts(store, state["target"]) if record.get("campaign") == state["id"]]
+    parts = ["# Earlier lists\n\nThe strategy sessions of this campaign wrote these lists before. Revise them: "
+             "use what the attempts since have shown, drop or change the directions that failed, and add new "
+             "ones. Do not write the same list again. `.harness/bin/kb strategy <list>` shows a whole list."]
+    projects = state.get("projects", [])
+    parts += [f"List {listed['n']}, from session {listed['session']}:\n"
+              f"{progress(listed, mine, projects)}" for listed in lists]
+    latest = store.get(keys.strategy(state["id"], lists[-1]["n"])).decode().strip()
+    return "\n\n".join(parts + [f"The whole of list {lists[-1]['n']}:\n\n{latest}"])
+
+
 def outcome(record: dict) -> str:
-    gain = record.get("decision", {}).get("speed", {}).get("improvement")
-    return f"{record['verdict']} ({gain:+.1%})" if gain is not None else record["verdict"]
+    gained = gain(record)
+    return f"{record['verdict']} ({gained:+.1%})" if gained is not None else record["verdict"]
 
 
 def progress(listed: dict, records: list[dict], projects: list[dict] = ()) -> str:
@@ -75,18 +112,17 @@ def pattern(records: list[dict], min_effect: float) -> str:
         return "No attempts yet."
     kinds, close = Counter(), []
     for record in recent:
-        speed = record.get("decision", {}).get("speed", {})
-        gain, bar = speed.get("improvement"), speed.get("needed", min_effect)
+        gained, bar = gain(record), record.get("decision", {}).get("speed", {}).get("needed", min_effect)
         if record["verdict"] != "rejected":
             kinds[record["verdict"]] += 1
-        elif any("differs from its original" in reason for reason in record["reasons"]):
+        elif all_correct(record) is False:
             kinds["rejected with a wrong output"] += 1
-        elif gain is None:
+        elif gained is None:
             kinds["rejected with no time, since the code failed"] += 1
-        elif abs(gain) < bar:
+        elif abs(gained) < bar:
             kinds["rejected within the noise bar of its test"] += 1
-            close.append(gain)
-        elif gain < 0:
+            close.append(gained)
+        elif gained < 0:
             kinds["rejected, slower by more than the noise bar of its test"] += 1
         else:
             kinds["rejected although faster than the noise bar of its test, for another reason"] += 1
