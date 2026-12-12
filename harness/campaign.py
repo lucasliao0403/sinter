@@ -1222,23 +1222,23 @@ class Campaign:
         records = [record for record in attempts(self.store, self.state["target"])
                    if (record.get("workload") or DEFAULT) == self.workload]  # the attempts of this workload only
         self.earlier = [record for record in records if record.get("campaign") == self.state["id"]]
+        # The session ends at the latest after SESSION_S, or GRACE_S after the time of the campaign is used.
+        session_s = min(SESSION_S, max(0.0, self.state["caps"]["hours"] * 3600 - self.seconds()) + GRACE_S)
         if self.strategy:
             page = strategy_briefing(self.state, records, self.profile_text(), self.limits, self.rule,
-                                     "\n\n".join(filter(None, [self.handoffs(), self.earlier_lists()])))
+                                     "\n\n".join(filter(None, [self.handoffs(), self.earlier_lists()])), session_s)
         else:
             files = self.begin_step()
             plan = "\n\n".join(filter(None, [self.handoffs(), self.plan(), self.project_plan(files)]))
             page = briefing(self.state, records, self.profile_text(), self.limits, self.rule, plan,
-                            warm=self.runner.warm, shared=self.runner.shared)
+                            warm=self.runner.warm, shared=self.runner.shared, session_s=session_s)
         log = self.folder / "sessions" / f"{self.state['sessions'] + 1:03d}.json"
         log.parent.mkdir(exist_ok=True)
         log.with_suffix(".briefing.md").write_text(page)
         (self.workspace / BRIEFING).write_text(page)
         backend = backends.get()
         left = max(0.5, self.state["caps"]["agent_dollars"] - self.state["agent_dollars"])
-        # The session ends at the latest after SESSION_S, or GRACE_S after the time of the campaign is used.
-        seconds = max(0.0, self.state["caps"]["hours"] * 3600 - self.seconds())
-        session_id, deadline = str(uuid.uuid4()), time.time() + min(SESSION_S, seconds + GRACE_S)
+        session_id, deadline = str(uuid.uuid4()), time.time() + session_s
         self.watch(backend.start(self.workspace, page, log, model, effort, max_dollars=left, arguments=arguments,
                                  session=session_id), deadline)
         results = backend.finish(log)

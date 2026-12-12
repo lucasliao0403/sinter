@@ -92,11 +92,12 @@ def test_the_briefing_says_that_nobody_answers_and_invites_a_project():
     state = {"id": "c", "target": "fake", "gpu": "cpu", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
              "quick_repeats": 3, "timed_passes": 3,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
-    page = briefing(state, [], "", Limits(1.0, 2.0))
+    page = briefing(state, [], "", Limits(1.0, 2.0), session_s=70 * 60)  # the session's time, as the campaign has it
     assert page.index(ALONE) < page.index("# One session") < page.index("a step of a project")
     assert page.index("Opening it is your\nown decision") < page.index("The rules:\n")
     assert "This session ends after at most 70 minutes" in page and "When a test has given a verdict" not in page
-    assert "No person reads this session" in strategy_briefing(state, [], "", Limits(1.0, 2.0))
+    strategy = strategy_briefing(state, [], "", Limits(1.0, 2.0), session_s=20 * 60)
+    assert "No person reads this session" in strategy and "This session ends after at most 20 minutes" in strategy
 
 
 def test_the_briefing_names_the_kernel_tools():
