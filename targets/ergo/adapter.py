@@ -7,7 +7,7 @@ the frozen layers and the input, may be at most 80 GiB, so that the two arms of 
 """
 
 from targets.ergo.workload import WORKLOAD
-from targets.shared.llm import LanguageModel, MemoryRule, relative_error  # noqa: F401
+from targets.shared.llm import LanguageModel
 
 FOLDER = "Ergo"
 

@@ -35,7 +35,7 @@ def target(tmp_path, monkeypatch):
 
 def test_the_output_is_the_hidden_states_after_layer_3_at_the_positions_of_the_case(target):
     output = target.generate(CASE)
-    rows, columns = workload.positions(CASE)
+    rows, columns = llm.positions(CASE)
     assert output.shape == (len(rows), TINY["hidden_size"]) and output.dtype == np.float32
     x = target.case_input(CASE)
     whole = target.model.forward(x, target.model.new_cache(2, 9)).numpy()
@@ -44,15 +44,15 @@ def test_the_output_is_the_hidden_states_after_layer_3_at_the_positions_of_the_c
 
 
 def test_the_positions_are_every_decoded_one_the_last_of_each_prompt_and_a_sample_of_the_rest():
-    rows, columns = workload.positions(CASE)
+    rows, columns = llm.positions(CASE)
     assert len(rows) == 2 * 9  # 2 requests of 6 + 3 tokens: fewer prompt positions than the sample
     big = Case("t", "", 5, "practice", "1", {"batch": 8, "prompt_tokens": 512, "new_tokens": 16})
-    rows, columns = workload.positions(big)
-    assert len(rows) == 8 * 17 + workload.PROMPT_SAMPLE and len(set(zip(rows, columns))) == len(rows)
+    rows, columns = llm.positions(big)
+    assert len(rows) == 8 * 17 + llm.PROMPT_SAMPLE and len(set(zip(rows, columns))) == len(rows)
     assert len(set(rows[columns < 511])) == 8
-    again = workload.positions(big)
+    again = llm.positions(big)
     assert np.array_equal(rows, again[0]) and np.array_equal(columns, again[1])
-    assert not np.array_equal(columns, workload.positions(Case("t", "", 6, "practice", "1", big.params))[1])
+    assert not np.array_equal(columns, llm.positions(Case("t", "", 6, "practice", "1", big.params))[1])
     digest = hashlib.sha256(np.stack([rows, columns]).astype("<i8").tobytes()).hexdigest()[:16]
     assert digest == "a298f172bd90749b"
 
@@ -68,10 +68,10 @@ def test_the_time_of_making_the_input_is_left_out_once_per_case(target):
 
 def test_the_memory_rule_stops_a_model_that_holds_too_much(target, monkeypatch):
     monkeypatch.setattr(target, "allocated", lambda: 2 * adapter.Target.rest_bytes_per_layer + 1)
-    with pytest.raises(adapter.MemoryRule, match="at rest"):
+    with pytest.raises(llm.MemoryRule, match="at rest"):
         target.generate(CASE)
     monkeypatch.setattr(target, "peak_bytes", -1)
-    with pytest.raises(adapter.MemoryRule, match="peak"):
+    with pytest.raises(llm.MemoryRule, match="peak"):
         target.generate(CASE)
 
 
@@ -116,7 +116,7 @@ def test_the_ids_and_the_output_positions_of_the_practice_cases_never_change():
     made = hashlib.sha256()
     for case in practice_cases("ergo"):
         made.update(workload.case_ids(case).astype("<i8").tobytes())
-        made.update(np.stack(workload.positions(case)).astype("<i8").tobytes())
+        made.update(np.stack(llm.positions(case)).astype("<i8").tobytes())
     assert made.hexdigest() == "043860150cee795d7e3381ddd76e4e75fb14e45082ca4061f43657cbb92a9f56"
 
 

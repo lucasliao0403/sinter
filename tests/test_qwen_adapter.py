@@ -46,7 +46,7 @@ def tiny(weights, monkeypatch, option=""):
 def test_the_output_is_the_hidden_states_after_the_last_layer_at_the_positions_of_the_case(weights, monkeypatch):
     target = tiny(weights, monkeypatch)
     output = target.generate(CASE)
-    rows, columns = workload.positions(CASE)
+    rows, columns = llm.positions(CASE)
     assert output.shape == (len(rows), TINY["hidden_size"]) and output.dtype == np.float32
     ids = target.case_input(CASE)
     assert not ids.dtype.is_floating_point and (ids[:, 0] == 1).all()
@@ -70,7 +70,7 @@ def test_a_selection_after_layer_0_is_fed_by_the_frozen_layers(weights, monkeypa
 def test_the_memory_rule_stops_a_model_that_holds_too_much(weights, monkeypatch):
     target = tiny(weights, monkeypatch)
     monkeypatch.setattr(target, "allocated", lambda: 8 * adapter.Target.rest_bytes_per_layer + 1)
-    with pytest.raises(adapter.MemoryRule, match="at rest"):
+    with pytest.raises(llm.MemoryRule, match="at rest"):
         target.generate(CASE)
 
 
@@ -81,7 +81,7 @@ def test_a_short_selection_from_layer_0_may_also_hold_the_share_of_the_embedding
     monkeypatch.setattr(target, "allocated", lambda: 2 * adapter.Target.rest_bytes_per_layer + share)
     target.check_rest("after the load")
     monkeypatch.setattr(target, "allocated", lambda: 2 * adapter.Target.rest_bytes_per_layer + share + 1)
-    with pytest.raises(adapter.MemoryRule, match="for the embeddings of the layers left out"):
+    with pytest.raises(llm.MemoryRule, match="for the embeddings of the layers left out"):
         target.check_rest("after the load")
 
 
