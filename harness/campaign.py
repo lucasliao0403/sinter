@@ -1181,6 +1181,8 @@ class Campaign:
                 text, code = self.answer(json.loads(path.read_text()))
             except Exception as error:  # the agent gets an answer in every case, so its command never hangs
                 text, code = f"The harness failed: {error!r}", 1
+            except SystemExit as error:  # library code that stops the harness, with a message for the user
+                text, code = f"The harness failed: {error}", 1
             finally:
                 self.local.held = False
             text = "\n".join(self.notes + [text])
