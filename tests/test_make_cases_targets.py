@@ -108,6 +108,11 @@ def test_flux_draws_the_cases_of_a_workload_apart_with_their_batches(store, tmp_
     assert not store.exists("targets/flux3_klein/kinds/hidden.json")
 
 
+def test_flux_prints_the_table_of_the_workload_it_is_given(capsys):
+    flux.main(["table", "--workload", "batched"])
+    assert capsys.readouterr().out == flux.table("batched") + "\n" != flux.table() + "\n"
+
+
 def test_a_target_that_draws_one_set_of_kinds_takes_no_workload(store):
     with pytest.raises(SystemExit):
         ming.main(["--workload", "busy", "--yes"])

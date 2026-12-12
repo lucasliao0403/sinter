@@ -198,7 +198,7 @@ def image_tokens(width: int, height: int) -> int:
 
 def main(argv: list[str] | None = None) -> None:
     command.main(TARGET, lambda groups, modal, avoid: draw(lambda prompts: count_tokens(prompts, modal), groups, avoid),
-                 table(), argv, modal="a sandbox counts the tokens of the prompts")
+                 table, argv, modal="a sandbox counts the tokens of the prompts")
 
 
 if __name__ == "__main__":
