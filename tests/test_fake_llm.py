@@ -30,13 +30,13 @@ CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_
 AGENT = '''
 import json, pathlib, subprocess, sys
 if "--resume" in sys.argv:
-    print("{{}}")
+    print('{{"type": "result"}}')
     raise SystemExit
 source = pathlib.Path("fakellm.py")
 for old, new in {edits!r}:
     source.write_text(source.read_text().replace(old, new))
 tested = subprocess.run([".harness/bin/test", "2", {subject!r}], capture_output=True, text=True).stdout
-print(json.dumps({{"total_cost_usd": 0.25, "tested": tested}}))
+print(json.dumps({{"type": "result", "total_cost_usd": 0.25, "tested": tested}}))
 '''
 
 

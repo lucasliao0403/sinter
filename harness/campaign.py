@@ -1257,14 +1257,16 @@ class Campaign:
         backend = backends.get()
         left = max(0.5, self.state["caps"]["agent_dollars"] - self.state["agent_dollars"])
         session_id, deadline = str(uuid.uuid4()), time.time() + session_s
-        self.watch(backend.start(self.workspace, page, log, model, effort, max_dollars=left, arguments=arguments,
-                                 session=session_id), deadline)
+        ended = self.watch(backend.start(self.workspace, page, log, model, effort, max_dollars=left,
+                                         arguments=arguments, session=session_id), deadline)
         results = backend.finish(log)
         report = results[-1]
         self.state["agent_dollars"] += report["dollars"]
+        # A session that the harness ended at its deadline gave no result, but it is not lost.
+        failed = report["is_error"] and not ended
         # A failed session that cost nothing, before any session of this process worked, never reached the model:
         # for example the login cannot use the model. Waiting would not help, so ``run`` stops.
-        unstarted = report["is_error"] and not report["dollars"] and not self.tests and not self.worked
+        unstarted = failed and not report["dollars"] and not self.tests and not self.worked
         self.worked = self.worked or report["dollars"] > 0
         if message := self.nudge(report, deadline):
             # The session ended with nothing to show. It is resumed once, with the same caps, and its log gets both
@@ -1272,12 +1274,13 @@ class Campaign:
             left = self.state["caps"]["agent_dollars"] - self.state["agent_dollars"]
             self.watch(backend.start(self.workspace, message, log, model, effort, max_dollars=left, arguments=arguments,
                                      session=session_id, resume=True), deadline)
-            again = backend.finish(log)
-            first, report = report, (again[-1] if len(again) > len(results) else
+            again = backend.finish(log)[len(results):]
+            first, report = report, (again[-1] if again else
                                      {"is_error": True, "result": "the resumed session gave no result",
                                       "dollars": 0.0})
             self.state["agent_dollars"] += report["dollars"]
             report = first | report | {"nudged": True, "dollars": first["dollars"] + report["dollars"]}
+            failed = report["is_error"]
         if self.strategy:
             self.directions(final=True)
             stored = self.listed(self.state.get("strategies", []))
@@ -1287,12 +1290,12 @@ class Campaign:
             self.state.setdefault("strategy_sessions", []).append(self.state["sessions"])
             # A strategy session is no evaluation. One that failed with no list, for example at a usage limit, runs
             # again after the wait.
-            lost = bool(report.get("is_error")) and not stored
+            lost = failed and not stored
             if not lost:
                 self.state["strategy_due"] = False
         else:
             self.keep_unfinished()
-            lost = bool(report.get("is_error")) and not self.tests
+            lost = failed and not self.tests
             # A session that failed before it ran a test, for example at a usage limit, is no failure of a change.
             if not lost and not self.kept:
                 self.failed()  # a session with no kept test counts as one evaluation with no kept change
@@ -1304,19 +1307,21 @@ class Campaign:
         return report | {"seconds": time.time() - started, "attempts": [record["id"] for record in self.records],
                          "unstarted": unstarted, "lost": lost}
 
-    def watch(self, process, deadline: float) -> None:
+    def watch(self, process, deadline: float) -> bool:
         """Answers the agent's commands until its session ends, or until the deadline. After a stop request the
-        session has GRACE_S to write its handoff, as at the time limit."""
+        session has GRACE_S to write its handoff, as at the time limit. Whether the harness ended the session."""
         while process.poll() is None and time.time() < deadline:
             if self.stop_requested():
                 deadline = min(deadline, self.stop_seen + GRACE_S)
             self.serve()
             time.sleep(0.05)
-        if process.poll() is None:
+        ended = process.poll() is None
+        if ended:
             process.terminate()
             process.wait()
         self.serve()
         self.served()
+        return ended
 
     def nudge(self, report: dict, deadline: float) -> str:
         """The message that resumes a session that ended with nothing: in an ordinary session no verdict, no

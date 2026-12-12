@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN
+from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN, ends
 from test_caches import CACHING
 
 from harness import strategy, workspace
@@ -29,7 +29,7 @@ CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_
 AGENT = '''
 import json, pathlib, subprocess, sys
 if "--resume" in sys.argv:  # a nudge: this scripted agent has nothing more to do
-    print("{{}}")
+    print('{{"type": "result"}}')
     raise SystemExit
 run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
 source = pathlib.Path("fakemodel.py")
@@ -40,7 +40,7 @@ no_hypothesis = run(".harness/bin/test")
 tested = run(".harness/bin/test", {kind!r}, {subject!r})
 run(".harness/bin/note", "the row loop ran four times. " + "x" * 5000)
 again = run(".harness/bin/test", "another hypothesis")
-print(json.dumps({{"total_cost_usd": 0.25, "unknown": unknown, "tested": tested, "again": again, "diff": diff, "no_hypothesis": no_hypothesis}}))
+print(json.dumps({{"type": "result", "total_cost_usd": 0.25, "unknown": unknown, "tested": tested, "again": again, "diff": diff, "no_hypothesis": no_hypothesis}}))
 '''
 
 
@@ -144,7 +144,7 @@ def test_a_kept_change_keeps_its_cache_and_the_next_session_profiles_it_on_every
     jobs, run = [], campaign.runner.run
     campaign.runner.run = lambda given, *turn: jobs.extend(given) or run(given, *turn)
     for _ in range(2):
-        campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
+        campaign.session(arguments=ends())
     assert [job["mode"] for job in jobs] == ["profile"]  # only the first session on a best profiles it
     assert state["profile_commit"] == state["best"] and state["profile"].startswith("profiles/fake/")
     text = campaign.answer({"command": "profile", "arguments": []})[0]
@@ -176,7 +176,7 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
     assert other.state["best"] == campaign.state["best"] == workspace.head(other.workspace)
     assert workspace.is_clean(other.workspace) and (other.workspace / ".harness" / "bin" / "test").exists()
     assert (other.workspace / ".harness" / "bench.py").read_text().startswith('"""')
-    other.session(arguments=[sys.executable, "-c", "print('{}')"])
+    other.session(arguments=ends())
     stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
     assert stored["sessions"] == 2 and stored["streak"] == 1 and stored["kept"] == 1
 
@@ -222,7 +222,7 @@ def test_a_change_that_passes_the_quick_stage_and_fails_later_is_rejected(campai
 
 
 def test_a_session_with_no_submit_counts_as_a_failure_in_a_row(campaign):
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
+    campaign.session(arguments=ends())
     assert campaign.state["streak"] == 1 and attempts(campaign.store, "fake") == []
     campaign.state["streak"] = 2
     assert campaign.run() == "2 evaluations in a row kept no change"
@@ -306,6 +306,18 @@ def test_a_session_ends_soon_after_the_time_of_the_campaign_is_used(campaign, mo
     assert time.time() - started < 30 and campaign.state["sessions"] == 1
 
 
+
+def test_a_session_with_no_result_failed_unless_the_harness_ended_it_at_its_deadline(campaign, monkeypatch):
+    monkeypatch.setattr("harness.campaign.GRACE_S", 1)
+    stream = '{"type": "system", "subtype": "init"}'
+    crashed = campaign.session(arguments=[sys.executable, "-c", f"print({stream!r})"])
+    assert crashed["is_error"] and crashed["lost"] and "nudged" not in crashed
+    campaign.state["seconds"] = campaign.state["caps"]["hours"] * 3600
+    ended = campaign.session(arguments=[sys.executable, "-c", f"import time; print({stream!r}, flush=True); "
+                                        "time.sleep(60)"])
+    assert ended["is_error"] and not ended["lost"] and not ended["unstarted"]
+
+
 STOPPED = """
 import json, pathlib, subprocess, sys, time
 run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
@@ -366,14 +378,14 @@ def test_a_gpu_budget_that_cannot_pay_for_one_more_session_stops_a_campaign(camp
 STEPS = '''
 import json, pathlib, subprocess, sys
 if "--resume" in sys.argv:  # a nudge: this scripted agent has nothing more to do
-    print("{{}}")
+    print('{{"type": "result"}}')
     raise SystemExit
 run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
 source = pathlib.Path("fakemodel.py")
 edit = lambda old, new: source.write_text(source.read_text().replace(old, new))
 out = {{}}
 {body}
-print(json.dumps({{"total_cost_usd": 0.0, "source": source.read_text()}} | out))
+print(json.dumps({{"type": "result", "total_cost_usd": 0.0, "source": source.read_text()}} | out))
 '''
 WRONG = "        x = x * 0\n"  # a line that makes every image black
 
@@ -504,7 +516,7 @@ def test_a_repeat_of_the_same_files_pools_its_runs_with_the_earlier_test(campaig
 
 def test_a_session_that_fails_before_a_test_is_not_a_failure(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
-    failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
+    failed = ends(is_error=True, result="usage limit reached")
     campaign.session(arguments=failed)
     assert campaign.state["streak"] == 0 and campaign.state["sessions"] == 1
 
@@ -542,7 +554,7 @@ def test_the_wait_after_a_failed_session_comes_before_the_next_session(campaign,
     monkeypatch.setattr("harness.campaign.time.sleep", lambda seconds: slept.append(seconds))
     campaign.worked = True  # a session of this process reached the model, so the failure is worth a wait
     session = campaign.session
-    failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
+    failed = ends(is_error=True, result="usage limit reached")
     campaign.session = lambda model, effort=None: session(model, arguments=failed)
     assert campaign.run(max_sessions=1) == "1 sessions are done" and 400 not in slept
     assert campaign.run(max_sessions=2) == "2 sessions are done" and [s for s in slept if s >= 200] == [400, 400, 200]
@@ -562,7 +574,7 @@ def test_the_wait_after_a_failed_session_comes_before_the_next_session(campaign,
 def test_the_time_of_a_session_includes_the_first_profile(campaign):
     profile_best = campaign.profile_best
     campaign.profile_best = lambda: time.sleep(1) or profile_best()
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
+    campaign.session(arguments=ends())
     assert campaign.state["profile"] and campaign.state["seconds"] >= 1
 
 
@@ -584,7 +596,7 @@ def test_a_strategy_session_follows_failures_and_writes_no_code(campaign, tmp_pa
     monkeypatch.setattr("harness.campaign.STRATEGY_EVERY", 2)
     campaign.state["caps"]["max_failures_in_a_row"] = 10
     for _ in range(2):
-        campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
+        campaign.session(arguments=ends())
     assert campaign.state["streak"] == 2 and campaign.state["strategy_due"]
     session = strategy_session(campaign, tmp_path)
     state = campaign.state
@@ -608,7 +620,7 @@ def test_a_strategy_session_follows_failures_and_writes_no_code(campaign, tmp_pa
     assert unfinished["direction"] == "1.2" and unfinished["verdict"] == "unfinished"
     page = (campaign.folder / "sessions" / "004.briefing.md").read_text()
     assert "# Directions" in page and "## 2. a vectorized step" in page and "1.2 a vectorized step: not tried" in page
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
+    campaign.session(arguments=ends())
     page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
     assert "1.2 a vectorized step: 1 attempts: unfinished" in page and "1.1 one blur for all rows: not tried" in page
     assert state["streak"] == 4 and state["strategy_due"]
@@ -650,10 +662,10 @@ def test_a_list_with_problems_at_the_end_of_the_session_keeps_the_list_of_the_se
 def test_a_strategy_session_with_no_list_that_failed_runs_again(campaign, monkeypatch):
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
     campaign.state["strategy_due"] = True
-    failed = [sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"usage limit reached\"}')"]
+    failed = ends(is_error=True, result="usage limit reached")
     campaign.session(arguments=failed)
     assert campaign.state["strategy_due"] and campaign.state["streak"] == 0
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])  # no list, but no error either
+    campaign.session(arguments=ends())  # no list, but no error either
     assert not campaign.state["strategy_due"] and campaign.state["streak"] == 0 and not campaign.state["strategies"]
 
 
@@ -730,12 +742,12 @@ def test_a_project_at_its_step_limit_counts_as_one_failure(campaign, tmp_path, m
     monkeypatch.setattr("harness.campaign.STEPS_PER_PROJECT", 2)
     step(campaign, tmp_path, 1, "run('.harness/bin/project', 'first', 'a plan')")
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
-    campaign.session(arguments=[sys.executable, "-c", "print('{\"is_error\": true, \"result\": \"limit\"}')"])
+    campaign.session(arguments=ends(is_error=True, result="limit"))
     assert campaign.state["projects"][0]["step"] == 1 and len(project_records(campaign)) == 1  # no step
     step(campaign, tmp_path, 2)
     (first,) = campaign.state["projects"]
     assert first["status"] == "closed" and "used its 2 steps" in first["reason"] and campaign.state["streak"] == 1
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])  # an ordinary session again
+    campaign.session(arguments=ends())  # an ordinary session again
     assert campaign.state["streak"] == 2 and not campaign.open_project()
 
 
@@ -865,7 +877,7 @@ if "--resume" in sys.argv:
 else:
     out["cost"] = 0.25
 {first}
-print(json.dumps({{"total_cost_usd": out["cost"], "result": "done"}} | out))
+print(json.dumps({{"type": "result", "total_cost_usd": out["cost"], "result": "done"}} | out))
 '''
 
 
@@ -925,13 +937,13 @@ def test_a_handoff_or_else_the_closing_message_reaches_the_next_briefings(campai
     wrote = scripted(campaign, tmp_path, "out['empty'] = run('.harness/bin/handoff')\n"
                      "out['saved'] = run('.harness/bin/handoff', 'the row loop is the cost; do not retry the cache')")
     assert "Give the note" in wrote["empty"] and "handoff is saved" in wrote["saved"]
-    closing = json.dumps({"total_cost_usd": 0.0, "result": "I would fuse the blur next. " * 200})
+    closing = json.dumps({"type": "result", "total_cost_usd": 0.0, "result": "I would fuse the blur next. " * 200})
     campaign.session(arguments=[sys.executable, "-c", f"print({closing!r})"])  # no handoff: its closing message
     page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
     assert "# The last handoff" in page and "do not retry the cache" in page and "kb handoffs" not in page
     (second,) = [entry for entry in campaign.state["handoffs"] if entry["session"] == 2]
     assert second["by"] == "closing message" and second["text"] == ("I would fuse the blur next. " * 200).strip()
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
+    campaign.session(arguments=ends())
     page = (campaign.folder / "sessions" / "003.briefing.md").read_text()
     assert "## Session 2 (its closing message" in page and "do not retry the cache" not in page
     assert "earlier sessions (1) are in `.harness/bin/kb handoffs`" in page
@@ -939,9 +951,9 @@ def test_a_handoff_or_else_the_closing_message_reaches_the_next_briefings(campai
     assert every.index("## Session 2 (its closing") < every.index("## Session 1\n") and "do not retry" in every
     assert "do not retry the cache" in campaign.answer({"command": "kb", "arguments": ["handoffs", "1"]})[0]
     assert "No handoff of session 7" in campaign.answer({"command": "kb", "arguments": ["handoffs", "7"]})[0]
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
+    campaign.session(arguments=ends())
     campaign.state["strategy_due"] = True
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
+    campaign.session(arguments=ends())
     page = (campaign.folder / "sessions" / "005.briefing.md").read_text()
     assert "This is a strategy session" in page and "## Session 4" in page
     assert "The session ended with no message." in page and "(1, 2, 3)" in page
@@ -950,7 +962,7 @@ def test_a_handoff_or_else_the_closing_message_reaches_the_next_briefings(campai
 def test_a_campaign_passes_its_effort_to_the_agent(campaign, monkeypatch):
     efforts, started = [], claude.start
     monkeypatch.setattr(claude, "start", lambda *args, **kwargs: efforts.append(args[4]) or started(*args, **kwargs))
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"], effort="medium")
+    campaign.session(arguments=ends(), effort="medium")
     assert efforts and set(efforts) == {"medium"}  # the resumed session too
 
 
@@ -959,7 +971,7 @@ def test_a_session_may_spend_what_is_left_of_the_agent_dollars(campaign, monkeyp
     monkeypatch.setattr(claude, "start",
                         lambda *args, **kwargs: caps.append(kwargs["max_dollars"]) or started(*args, **kwargs))
     campaign.state["agent_dollars"] = 2.5
-    campaign.session(arguments=[sys.executable, "-c", "print('{}')"])
+    campaign.session(arguments=ends())
     assert caps[0] == campaign.state["caps"]["agent_dollars"] - 2.5
 
 

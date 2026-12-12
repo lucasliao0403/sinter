@@ -81,6 +81,17 @@ def test_the_log_of_a_session_holds_its_results_and_the_transcript_holds_its_str
     assert "assistant" in agent.transcript(log).read_text()
     agent.transcript(log).write_text("Claude Code could not start\n")
     assert claude.finish(log)[0]["is_error"] and "could not start" in log.read_text()
+
+
+def test_a_session_ended_before_its_result_gives_one_error_result_and_no_stream_events(tmp_path):
+    log = tmp_path / "001.json"
+    stream = ['{"type": "system", "subtype": "init"}', '{"type": "user", "message": {"content": "ran a test"}}']
+    agent.transcript(log).write_text("\n".join(stream) + "\n")
+    (found,) = claude.finish(log)
+    assert found["is_error"] and found["dollars"] == 0.0 and "before it gave a result" in found["result"]
+    assert claude.outcome_of(log.read_text()) == found and "ran a test" not in log.read_text()
+    agent.transcript(log).write_text("\n".join(stream) + "\nError: the process crashed\n")
+    assert claude.finish(log)[0]["result"] == "Error: the process crashed"
     line = claude.command("prompt", tmp_path / "s.json", None, 1.0)
     assert line[line.index("--output-format") + 1] == "stream-json" and "--verbose" in line
 

@@ -1,6 +1,8 @@
 import hashlib
+import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -30,6 +32,11 @@ FAST = ("        for _ in range(4):  # the same row, computed four times\n    ",
 # Faster on two kinds, and three times slower on the kind that is 128 pixels wide.
 FAST_BUT_ONE_KIND_SLOW = (FAST[0], "        for _ in range(12 if x.shape[1] == 128 else 1):\n    ")
 FEWER_STEPS = ("STEPS = 8", "STEPS = 7")
+
+
+def ends(**fields) -> list[str]:
+    """A scripted session that prints only its result, as Claude Code does at the end of a session."""
+    return [sys.executable, "-c", f"print({json.dumps(json.dumps({'type': 'result'} | fields))})"]
 
 
 def edited(tmp_path: Path, name: str, old: str, new: str) -> Path:
