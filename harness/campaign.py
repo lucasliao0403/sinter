@@ -1,11 +1,9 @@
 """One campaign: the loop in which the agent proposes changes and the harness keeps or reverts them.
 
 A campaign is a folder. ``workspace/`` in it is the agent's folder, and ``state.json`` is the harness's own state.
-After every session the campaign is also saved to the store, so that another machine can continue it:
-
-  campaigns/<id>/state.json         the state
-  campaigns/<id>/workspace.bundle   the commits of the workspace, as a git bundle
-  campaigns/<id>/sessions/          the briefing, the settings and the log of each session
+After every session the campaign is also saved to the store, so that another machine can continue it: its state,
+the commits of the workspace as a git bundle, and the briefing, the settings and the log of each session
+(``harness.keys``).
 """
 
 import base64
@@ -21,7 +19,7 @@ from dataclasses import asdict
 from itertools import takewhile
 from pathlib import Path
 
-from harness import agent, backends, kb, strategy, workspace
+from harness import agent, backends, kb, keys, strategy, workspace
 from harness.adapter import load_target
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
@@ -50,14 +48,9 @@ STOP_POLL_S = 30  # how often a running campaign looks in the store for a stop r
 STOPPING = "a stop is requested"
 
 
-def stop_key(campaign_id: str) -> str:
-    """Where ``sinter stop --finish`` leaves its request for the campaign loop: its id and the time it was made."""
-    return f"campaigns/{campaign_id}/stop.json"
-
-
 def pending_stop(store, state: dict) -> str | None:
     """The id of the stop request in the store that the campaign has not acted on, or None."""
-    key = stop_key(state["id"])
+    key = keys.stop(state["id"])
     if not store.exists(key):
         return None
     request = json.loads(store.get(key))["id"]
@@ -236,9 +229,9 @@ class Campaign:
     @classmethod
     def restore(cls, folder: Path, runner) -> "Campaign":
         """Makes the folder of a campaign from what the store holds. The name of the folder is the id."""
-        store, prefix = open_store(runner.store), f"campaigns/{folder.name}"
-        state = store.get(f"{prefix}/state.json")
-        workspace.restore(folder / "workspace", store.get(f"{prefix}/workspace.bundle"))
+        store = open_store(runner.store)
+        state = store.get(keys.state(folder.name))
+        workspace.restore(folder / "workspace", store.get(keys.bundle(folder.name)))
         agent.install_commands(folder / "workspace")
         (folder / "state.json").write_bytes(state)
         return cls(folder, runner)
@@ -248,15 +241,15 @@ class Campaign:
 
     def backup(self) -> None:
         """Saves the campaign to the store. A failure is printed and does not stop the campaign."""
-        prefix = f"campaigns/{self.state['id']}"
+        campaign = self.state["id"]
         self.state["saved"], self.state["saved_at"] = time.strftime("%Y-%m-%d %H:%M:%S"), time.time()
         self.save()
         try:
-            self.store.put(f"{prefix}/workspace.bundle", workspace.bundle(self.workspace))
+            self.store.put(keys.bundle(campaign), workspace.bundle(self.workspace))
             for path in (self.folder / "sessions").glob(f"{self.state['sessions']:03d}.*"):  # the last session
-                self.store.put(f"{prefix}/sessions/{path.name}", path.read_bytes())
+                self.store.put(keys.session(campaign, path.name), path.read_bytes())
             # The state goes last, so that it never names a commit that the stored bundle does not have.
-            self.store.put(f"{prefix}/state.json", json.dumps(self.state, indent=1).encode())
+            self.store.put(keys.state(campaign), json.dumps(self.state, indent=1).encode())
         except Exception as error:
             print(f"could not save the campaign to the store: {error!r}", flush=True)
 
@@ -265,7 +258,7 @@ class Campaign:
     def store_spend(self) -> None:
         """Brings the GPU spend and the time in the stored state up to date during a session, so that the status
         of a running campaign shows them. The rest of the stored state stays as the last backup left it."""
-        key = f"campaigns/{self.state['id']}/state.json"
+        key = keys.state(self.state["id"])
         try:
             if not self.store.exists(key):
                 return
@@ -407,12 +400,12 @@ class Campaign:
         cache of the best. A job writes a cache from before its first hidden case.
         """
         best = self.cache(self.state["best"])
-        candidate = f"caches/{self.state['id']}/session-{self.state['sessions'] + 1}.tar"
+        candidate = keys.cache(self.state["id"], f"session-{self.state['sessions'] + 1}")
         return {"best": {"read": [best], "write": best}, "candidate": {"read": [best, candidate], "write": candidate}}
 
     def cache(self, commit: str) -> str:
         """The store key of the compile cache of a commit that was the best."""
-        return f"caches/{self.state['id']}/{commit}.tar"
+        return keys.cache(self.state["id"], commit)
 
     # The agent's commands. Each returns the text that the agent sees, and an exit code.
 
@@ -579,7 +572,7 @@ class Campaign:
         if self.listed(lists):  # a second run in the same session replaces the list of the first
             lists.pop()
         lists.append(strategy.entry(len(lists) + 1, session, text))
-        self.store.put(strategy.key(self.state["id"], len(lists)), text.encode())
+        self.store.put(keys.strategy(self.state["id"], len(lists)), text.encode())
         self.save()
         return f"List {len(lists)} is stored, with {len(lists[-1]['directions'])} directions.", 0
 
@@ -641,7 +634,7 @@ class Campaign:
         if not lists:
             return ""
         listed = lists[-1]
-        text = self.store.get(strategy.key(self.state["id"], listed["n"])).decode().strip()
+        text = self.store.get(keys.strategy(self.state["id"], listed["n"])).decode().strip()
         mine = [record for record in attempts(self.store, self.state["target"])
                 if record.get("campaign") == self.state["id"]]
         return (f"# Directions\n\nSession {listed['session']} wrote this ranked list of directions (list "
@@ -665,7 +658,7 @@ class Campaign:
         projects = self.state.get("projects", [])
         parts += [f"List {listed['n']}, from session {listed['session']}:\n"
                   f"{strategy.progress(listed, mine, projects)}" for listed in lists]
-        latest = self.store.get(strategy.key(self.state["id"], lists[-1]["n"])).decode().strip()
+        latest = self.store.get(keys.strategy(self.state["id"], lists[-1]["n"])).decode().strip()
         return "\n\n".join(parts + [f"The whole of list {lists[-1]['n']}:\n\n{latest}"])
 
     # Projects: one large change that runs for many sessions.

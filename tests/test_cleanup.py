@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from harness import cleanup, hosts
+from harness import cleanup, hosts, keys
 from harness.adapter import starting_code
 from harness.cli import main
 from harness.config import SESSION_S
@@ -23,7 +23,7 @@ class Sandbox:
 
 def campaign(store, campaign_id: str, host: str = "laptop", stopped: str | None = None, age: float = 0.0) -> None:
     state = {"id": campaign_id, "host": host, "stopped": stopped, "saved_at": NOW - age}
-    store.put(f"campaigns/{campaign_id}/state.json", json.dumps(state).encode())
+    store.put(keys.state(campaign_id), json.dumps(state).encode())
 
 
 @pytest.fixture

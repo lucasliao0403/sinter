@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from harness import backends
+from harness import backends, keys
 from harness.records import load_state
 from harness.verdict import arms, kind_table, measured
 
@@ -73,10 +73,10 @@ def belongs(state: dict, result: dict | None, record: dict | None) -> bool:
 def load(store, campaign_id: str) -> dict:
     """The state, the session outcomes, the runs and the stored results of the scratch scripts of one campaign. The
     reads run in parallel threads."""
-    state = load_state(store.get(f"campaigns/{campaign_id}/state.json"))
+    state = load_state(store.get(keys.state(campaign_id)))
     target, read = state["target"], lambda key: json.loads(store.get(key))
     with ThreadPoolExecutor(THREADS) as pool:
-        listed = list(pool.map(store.keys, [f"campaigns/{campaign_id}/sessions/", "spend/", f"scratch/{target}/",
+        listed = list(pool.map(store.keys, [keys.session(campaign_id), "spend/", f"scratch/{target}/",
                                             *(f"{prefix}/{target}/" for prefix in RUNS)]))
         sessions = [key for key in listed[0] if re.fullmatch(r".*/\d+\.json", key)]
         since = time.strftime("%Y%m%d-%H%M%S", time.gmtime(state["created"]))  # spend keys are in UTC

@@ -15,7 +15,7 @@ import re
 import sys
 import time
 
-from harness import hosts
+from harness import hosts, keys
 from harness.adapter import names, starting_code
 from harness.config import GRACE_S, SESSION_S, modal_name
 from harness.evaluation import code_hash
@@ -40,7 +40,7 @@ def unneeded(volumes: list[str], store, now: float | None = None) -> dict[str, s
     found = {}
     for name in volumes:
         if name.startswith(scratch):
-            key = f"campaigns/{name.removeprefix(scratch)}/state.json"
+            key = keys.state(name.removeprefix(scratch))
             if store.exists(key) and not running(json.loads(store.get(key)), now):
                 found[name] = "the scratch home of a campaign that is not running"
         elif name.startswith(practice) and (match := PRACTICE.fullmatch(name.removeprefix(practice))):

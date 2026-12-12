@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from harness import backends, hosts, strategy
+from harness import backends, hosts, keys
 from harness.campaign import Campaign
 from harness.config import store_uri
 from harness.evaluation import originals_job
@@ -48,13 +48,13 @@ def prepare(store_uri: str) -> None:
 def verdict(store, campaign_id: str, projects: bool = False) -> tuple[bool, str, dict]:
     """Whether the sessions worked, why not, and the report of the session that failed or of the last one."""
     def report(number: int) -> dict:
-        key = f"campaigns/{campaign_id}/sessions/{number:03d}.json"
+        key = keys.session(campaign_id, f"{number:03d}.json")
         return backends.get().outcome_of(store.get(key).decode(errors="replace")) if store.exists(key) else {}
 
     sessions = 2 if projects else 1
     if not (session := report(sessions)):
         return False, f"the campaign saved no session {sessions}", report(1)
-    if projects and not store.exists(strategy.key(campaign_id, 1)):
+    if projects and not store.exists(keys.strategy(campaign_id, 1)):
         return False, "the strategy session stored no list of directions", report(1)
     if session.get("is_error"):
         return False, "the session ended with an error", session

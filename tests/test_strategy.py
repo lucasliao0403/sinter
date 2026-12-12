@@ -1,6 +1,6 @@
 from test_campaign import DIRECTIONS
 
-from harness import kb, strategy
+from harness import kb, keys, strategy
 from harness.store import LocalStore
 
 
@@ -43,7 +43,7 @@ def test_kb_shows_the_lists_of_a_campaign(tmp_path):
     store = LocalStore(tmp_path)
     assert "No strategy session" in kb.answer(["strategy"], store, "fake", "c1")
     for number in (1, 2, 10):
-        store.put(strategy.key("c1", number), f"list {number}".encode())
+        store.put(keys.strategy("c1", number), f"list {number}".encode())
     assert kb.answer(["strategy", "2"], store, "fake", "c1") == "list 2"
     assert "No list 3" in kb.answer(["strategy", "3"], store, "fake", "c1")
     assert kb.answer(["strategy"], store, "fake", "c1").index("# List 2") < kb.answer(["strategy"], store, "fake",

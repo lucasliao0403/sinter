@@ -14,9 +14,9 @@ from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
-from harness import calibration, cleanup, hosts, install, machine, report, smoke
+from harness import calibration, cleanup, hosts, install, keys, machine, report, smoke
 from harness.adapter import TARGETS, load_target, names, option_text, starting_code
-from harness.campaign import Campaign, pending_stop, scratch, stop_key
+from harness.campaign import Campaign, pending_stop, scratch
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, ROUNDS, load_env, store_uri
 from harness.export import code_patches, export_branch
@@ -218,7 +218,7 @@ def calibrate(args) -> None:
 
 def stored_state(args, campaign_id: str) -> dict:
     """The state of a campaign as the store holds it. It also gives the command its target and its GPU type."""
-    key = f"campaigns/{campaign_id}/state.json"
+    key = keys.state(campaign_id)
     store = open_store(store_of(args))
     if not store.exists(key):
         raise SystemExit(f"The store has no campaign {campaign_id}.")
@@ -303,7 +303,7 @@ def request_stop(args) -> None:
                          f"a GPU cap below its spend to get the final measurement: sinter campaign --host modal-cpu "
                          f"--resume {state['id']} --gpu-dollars <dollars>")
     request = {"id": new_id(), "created": time.time()}
-    open_store(store_of(args)).put(stop_key(state["id"]), json.dumps(request).encode())
+    open_store(store_of(args)).put(keys.stop(state["id"]), json.dumps(request).encode())
     print("The stop is requested. Within a minute the session in progress gets the time to write its handoff, as at "
           "the time limit, then the campaign saves and runs the final measurement. A campaign that is not running "
           f"reads the request when it continues. Follow it with: sinter status --campaign {state['id']}")
@@ -362,7 +362,7 @@ def start_on_host(args) -> None:
         confirm(None, args.yes, "the campaign loop and the agent run in it")
     if args.resume:
         paid(args, args.gpu, state["caps"])
-        open_store(store_of(args)).put(f"campaigns/{state['id']}/state.json", json.dumps(state, indent=1).encode())
+        open_store(store_of(args)).put(keys.state(state["id"]), json.dumps(state, indent=1).encode())
     else:
         with tempfile.TemporaryDirectory() as parent:
             current = new_campaign(args, Path(parent))

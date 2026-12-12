@@ -37,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from harness import checks, workspace
+from harness import checks, keys, workspace
 from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import DEFAULT, practice_cases
 from harness.compare import MAX_DIFFERENCE, Limits, StepLimits, within
@@ -64,7 +64,7 @@ def attempt_code(target: str, attempt: str, folder: Path, store) -> Path:
     if not record.get("campaign"):
         raise SystemExit(f"Attempt {attempt} belongs to no campaign, so the code it was built on is not stored.")
     with tempfile.TemporaryDirectory() as parent:
-        workspace.restore(Path(parent) / "workspace", store.get(f"campaigns/{record['campaign']}/workspace.bundle"))
+        workspace.restore(Path(parent) / "workspace", store.get(keys.bundle(record["campaign"])))
         workspace.export(Path(parent) / "workspace", record["parent"], folder)
     if not workspace.apply_diff(folder, store.get(f"{prefix}/change.diff").decode()):
         raise SystemExit(f"The change of attempt {attempt} does not apply to the commit it was built on.")

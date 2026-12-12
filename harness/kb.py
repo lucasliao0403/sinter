@@ -15,7 +15,7 @@ import json
 import re
 from pathlib import Path
 
-from harness import records, strategy as strategies
+from harness import keys, records
 from harness.profiler import comparison, read_test_profiles
 from harness.config import ROOT
 from harness.workload import DEFAULT
@@ -132,12 +132,13 @@ def profile(store, target: str, test: str) -> str:
 
 def strategy(store, campaign: str, number: str | None = None) -> str:
     """One list of directions, or all of them, oldest first."""
-    keys = sorted(store.keys(f"campaigns/{campaign}/strategy/") if campaign else [],
-                  key=lambda key: int(re.sub(r"\D", "", key.rsplit("/", 1)[1]) or 0))
+    stored = sorted(store.keys(keys.strategy(campaign)) if campaign else [],
+                    key=lambda key: int(re.sub(r"\D", "", key.rsplit("/", 1)[1]) or 0))
     if number is not None:
-        key = strategies.key(campaign, int(number)) if number.isdigit() else ""
-        return store.get(key).decode() if key in keys else f"No list {number}. Run `kb strategy`."
-    lists = [f"# List {key.rsplit('/', 1)[1].removesuffix('.md')}\n\n{store.get(key).decode().strip()}" for key in keys]
+        key = keys.strategy(campaign, int(number)) if number.isdigit() else ""
+        return store.get(key).decode() if key in stored else f"No list {number}. Run `kb strategy`."
+    lists = [f"# List {key.rsplit('/', 1)[1].removesuffix('.md')}\n\n{store.get(key).decode().strip()}"
+             for key in stored]
     return "\n\n".join(lists) or "No strategy session has stored a list yet."
 
 

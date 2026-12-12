@@ -1,7 +1,7 @@
 """Strategy sessions: a session that writes no code, only a ranked list of directions for the next sessions.
 
-The agent writes the list to ``directions.md`` in the workspace. The campaign stores each list in the store at
-``campaigns/<id>/strategy/<n>.md``, and its state holds the number, the session and the titles of each list. An
+The agent writes the list to ``directions.md`` in the workspace. The campaign stores each list in the store
+(``harness.keys.strategy``), and its state holds the number, the session and the titles of each list. An
 attempt that works on a direction names it as ``<list>.<direction>``, for example ``2.1``.
 """
 
@@ -15,10 +15,6 @@ HEADING = re.compile(r"^## (\d+)\.\s+(.+?)\s*$", re.M)
 RECENT = 20  # the attempts that the pattern of a strategy session counts
 
 TEMPLATE = "\n".join(["## 1. <a short title>", *(f"{field}: <...>" for field in FIELDS)])
-
-
-def key(campaign: str, number: int) -> str:
-    return f"campaigns/{campaign}/strategy/{number}.md"
 
 
 def parse(text: str) -> list[dict]:

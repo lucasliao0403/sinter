@@ -11,10 +11,10 @@ import pytest
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN, ends
 from test_caches import CACHING
 
-from harness import strategy, workspace
+from harness import keys, strategy, workspace
 from harness.adapter import starting_code
 from harness.backends import claude
-from harness.campaign import STOPPING, Campaign, scratch, stop_key
+from harness.campaign import STOPPING, Campaign, scratch
 from harness.cases import dumps
 from harness.cli import main
 from harness.compare import Limits
@@ -135,7 +135,7 @@ def test_a_kept_change_keeps_its_cache_and_the_next_session_profiles_it_on_every
     assert kept_edit(campaign, tmp_path, "2") == ["profile", "evaluate", "evaluate"]
     state, store = campaign.state, campaign.store
     assert state["profile_commit"] == state["base"] != state["best"]
-    assert store.get(f"caches/fake-1/{state['best']}.tar") == store.get("caches/fake-1/session-1.tar")
+    assert store.get(keys.cache("fake-1", state["best"])) == store.get(keys.cache("fake-1", "session-1"))
     results = [json.loads(store.get(key)) for key in store.keys("") if key.endswith("/result.json")]
     assert {result["job"]["mode"]: result["job"].get("campaign") for result in results} == \
         {"originals": None, "profile": "fake-1", "evaluate": "fake-1"}
@@ -163,8 +163,8 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
     out = capsys.readouterr().out
     assert "stopped: 0 sessions are done" in out and "attempts: 1 kept, 0 rejected" in out
     assert "1 sessions, 1 kept" in out and "compute each row once" in out
-    assert len(campaign.store.keys("campaigns/fake-1/sessions/")) == 4
-    assert campaign.store.exists("campaigns/fake-1/sessions/001.transcript.jsonl")
+    assert len(campaign.store.keys(keys.session("fake-1"))) == 4
+    assert campaign.store.exists(keys.session("fake-1", "001.transcript.jsonl"))
 
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "elsewhere")
     passes = campaign.state["timed_passes"]
@@ -177,7 +177,7 @@ def test_another_machine_continues_a_campaign_from_the_store(campaign, tmp_path,
     assert workspace.is_clean(other.workspace) and (other.workspace / ".harness" / "bin" / "test").exists()
     assert (other.workspace / ".harness" / "bench.py").read_text().startswith('"""')
     other.session(arguments=ends())
-    stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
+    stored = json.loads(campaign.store.get(keys.state("fake-1")))
     assert stored["sessions"] == 2 and stored["streak"] == 1 and stored["kept"] == 1
 
     repo = tmp_path / "repo"
@@ -262,11 +262,11 @@ def test_the_stored_state_shows_the_gpu_spend_during_a_session(campaign):
     campaign.runner.run = lambda jobs, *turn: replace(local(jobs, *turn), dollars=3.0)
     campaign.started = time.time() - 60  # a session in progress
     campaign.profile_best()
-    stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
+    stored = json.loads(campaign.store.get(keys.state("fake-1")))
     assert stored["gpu_dollars"] == stored["run_dollars"] == 3.0 and stored["seconds"] >= 60
     campaign.state["best"] = "a commit that the stored bundle does not have"
     campaign.charge_scratch(Run("cpu", 10.0, 0.5, ""), "scratch/fake/s1", ran=True)
-    stored = json.loads(campaign.store.get("campaigns/fake-1/state.json"))
+    stored = json.loads(campaign.store.get(keys.state("fake-1")))
     assert stored["gpu_dollars"] == 3.5 and stored["scratch_runs"] == 1 and stored["scratch_dollars"] == 0.5
     assert stored["best"] == stored["base"] and stored["sessions"] == 0
 
@@ -336,7 +336,7 @@ def test_a_stop_request_ends_the_session_as_the_time_limit_does_and_then_the_cam
     monkeypatch.setattr("harness.campaign.GRACE_S", 1)
     monkeypatch.setattr("harness.campaign.STOP_POLL_S", 0)
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
-    script, request = tmp_path / "stopped.py", campaign.store.root / stop_key(campaign.state["id"])
+    script, request = tmp_path / "stopped.py", campaign.store.root / keys.stop(campaign.state["id"])
     script.write_text(STOPPED)
     campaign.worked = True  # the ended session reports no cost, which is no failure to reach the model
     session = campaign.session
@@ -357,7 +357,7 @@ def test_a_stop_request_is_read_from_the_store_at_most_every_poll(campaign, monk
     exists = campaign.store.exists
     monkeypatch.setattr(campaign.store, "exists", lambda key: looked.append(key) or exists(key))
     assert campaign.spent() is None and campaign.spent() is None and len(looked) == 1
-    campaign.store.put(stop_key(campaign.state["id"]), b'{"id": "stop-1"}')
+    campaign.store.put(keys.stop(campaign.state["id"]), b'{"id": "stop-1"}')
     campaign.stop_looked = 0.0
     text, code = campaign.answer({"command": "test", "arguments": ["1", "a change"]})
     assert code == 1 and text.startswith("A stop is requested, so the campaign is ending") and "handoff" in text
@@ -563,7 +563,7 @@ def test_the_wait_after_a_failed_session_comes_before_the_next_session(campaign,
     def sleep(seconds):  # sinter stop --finish during the first poll of the wait, which then looks again
         if seconds >= 200:
             slept.append(seconds)
-            campaign.store.put(stop_key(campaign.state["id"]), b'{"id": "stop-1"}')
+            campaign.store.put(keys.stop(campaign.state["id"]), b'{"id": "stop-1"}')
             campaign.stop_looked = 0.0
 
     slept.clear()
@@ -656,7 +656,7 @@ def test_a_list_with_problems_at_the_end_of_the_session_keeps_the_list_of_the_se
     (campaign.workspace / "directions.md").write_text(DIRECTIONS.replace("## 2.", "## 3."))
     text, code = campaign.directions(final=True)
     assert code == 1 and "Number the directions" in text and len(campaign.state["strategies"]) == 1
-    assert campaign.store.get(strategy.key(campaign.state["id"], 1)).decode() == DIRECTIONS
+    assert campaign.store.get(keys.strategy(campaign.state["id"], 1)).decode() == DIRECTIONS
 
 
 def test_a_strategy_session_with_no_list_that_failed_runs_again(campaign, monkeypatch):
