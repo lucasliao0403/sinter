@@ -1,11 +1,10 @@
 import json
 import shutil
-import sys
 import time
 from types import SimpleNamespace
 
 from conftest import base_job
-from test_runners import fake_modal
+from test_runners import modal  # noqa: F401  (modal is a fixture)
 
 from harness import practice
 from harness.adapter import starting_code
@@ -52,18 +51,16 @@ class FakeVolume:
         return "practice, read-only"
 
 
-def test_the_practice_volume_is_filled_once_without_the_stores_keys_in_the_scratch_box(store, tmp_path, monkeypatch):
-    made, volume = [], FakeVolume(practice.keys(store, "fake", "originals"))
-    modal = fake_modal(made)
-    other = modal.Volume.from_name
-    modal.Volume.from_name = lambda name, **options: volume if name == "practice-originals" else other(name, **options)
-    modal.Secret = SimpleNamespace(from_dict=lambda keys: sorted(keys))
-    monkeypatch.setitem(sys.modules, "modal", modal)
+def test_the_practice_volume_is_filled_once_without_the_stores_keys_in_the_scratch_box(store, tmp_path, modal,
+                                                                                         monkeypatch):
+    made, volume = modal.made, FakeVolume(practice.keys(store, "fake", "originals"))
+    other = modal.module.Volume.from_name
+    modal.module.Volume.from_name = lambda name, **options: (volume if name == "practice-originals"
+                                                             else other(name, **options))
+    modal.module.Secret = SimpleNamespace(from_dict=lambda keys: sorted(keys))
     for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION"):
         monkeypatch.setenv(key, "x")
-    runner = ModalRunner("fake", str(store.root), gpu="L40S")
-    monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
+    runner = modal.runner(str(store.root), runtime={})
     request = {"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "script": "try.py", "arguments": [],
                "seconds": 30, "originals": "originals"}
     runner.scratch(request)
@@ -83,11 +80,8 @@ def test_the_practice_volume_is_named_after_the_originals():
     assert practice_volume("originals/flux3_klein/B200:8/eea46f3983b5") == "practice-flux3_klein-B200-8-eea46f3983b5"
 
 
-def test_filling_the_practice_volume_is_not_paid_as_gpu_time(tmp_path, monkeypatch):
-    monkeypatch.setitem(sys.modules, "modal", fake_modal([]))
-    runner = ModalRunner("fake", "store", gpu="L40S")
-    monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
+def test_filling_the_practice_volume_is_not_paid_as_gpu_time(tmp_path, modal, monkeypatch):
+    runner = modal.runner(runtime={})
     monkeypatch.setattr(runner, "practice", lambda originals: time.sleep(2))
     _, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "script": "try.py",
                               "arguments": [], "seconds": 30, "originals": "originals"})

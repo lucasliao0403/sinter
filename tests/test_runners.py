@@ -80,34 +80,41 @@ class FakeBox:
         self.ended = True
 
 
-def fake_modal(made: list):
+@pytest.fixture
+def modal(monkeypatch):
+    """A stand-in for Modal in ``sys.modules`` (``module``), whose sandboxes and deleted volumes go to ``made``.
+    ``runner(...)`` takes the arguments of a ModalRunner of the fake target, with ``runtime`` in place of the
+    target's runtime.json when given, and makes one that builds no image."""
+    made = []
     volume = lambda name, **options: SimpleNamespace(name=name, options=options,
                                                      read_only=lambda: SimpleNamespace(name=name, read_only=True))
     deleted = lambda name, **options: made.append(("deleted", name, options))
-    return SimpleNamespace(App=SimpleNamespace(lookup=lambda name, **k: name),
-                           Volume=SimpleNamespace(from_name=volume, objects=SimpleNamespace(delete=deleted)),
-                           Sandbox=SimpleNamespace(create=lambda **settings: FakeBox(made, **settings)))
+    module = SimpleNamespace(App=SimpleNamespace(lookup=lambda name, **k: name),
+                             Volume=SimpleNamespace(from_name=volume, objects=SimpleNamespace(delete=deleted)),
+                             Sandbox=SimpleNamespace(create=lambda **settings: FakeBox(made, **settings)))
+    monkeypatch.setitem(sys.modules, "modal", module)
+
+    def runner(store: str = "store", gpu: str = "L40S", runtime: dict | None = None, **options) -> ModalRunner:
+        if runtime is not None:
+            monkeypatch.setattr("harness.runners.runtime", lambda target: runtime)
+        made_runner = ModalRunner("fake", store, gpu=gpu, **options)
+        monkeypatch.setattr(made_runner, "image", lambda: "image")
+        return made_runner
+
+    return SimpleNamespace(module=module, made=made, runner=runner)
 
 
-def test_a_modal_prefix_starts_the_name_of_the_app_and_of_every_volume(tmp_path, monkeypatch):
-    made = []
-    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
+def test_a_modal_prefix_starts_the_name_of_the_app_and_of_every_volume(modal, monkeypatch):
     monkeypatch.setenv(MODAL_PREFIX, "me-")
-    runner = ModalRunner("fake", "store", gpu="L40S")
-    monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
-    runner.open_box("fake-1").terminate()
-    settings = made[0].settings
+    modal.runner(runtime={}).open_box("fake-1").terminate()
+    settings = modal.made[0].settings
     assert settings["app"] == "me-inference-testing"
     assert {volume.name for volume in settings["volumes"].values()} == {"me-hf-cache", "me-scratch-fake-1"}
     assert MODAL_PREFIX in hosts.PASSED  # the harness in the CPU sandbox uses the same names
 
-def test_each_script_has_a_sandbox_of_its_own_with_the_campaigns_home_and_no_network(tmp_path, monkeypatch):
-    made = []
-    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
-    runner = ModalRunner("fake", "store", gpu="L40S")
-    monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})  # the fake target has no image
+
+def test_each_script_has_a_sandbox_of_its_own_with_the_campaigns_home_and_no_network(tmp_path, modal):
+    made, runner = modal.made, modal.runner(runtime={})  # the fake target has no image
     (tmp_path / "try.py").write_text("print(1)\n")
     request = {"target": "fake", "campaign": "fake-1", "code": str(tmp_path), "best": str(tmp_path),
                "script": "try.py", "arguments": [], "seconds": 30}
@@ -129,40 +136,29 @@ def test_each_script_has_a_sandbox_of_its_own_with_the_campaigns_home_and_no_net
     assert "tar -xf /scratch/run/best.tar -C /scratch/run/best" in command
 
 
-def test_a_sandbox_that_fails_is_ended_and_paid(tmp_path, monkeypatch):
-    made = []
-    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
-    runner = ModalRunner("fake", "store", gpu="L40S")
-    monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})  # the fake target has no image
+def test_a_sandbox_that_fails_is_ended_and_paid(tmp_path, modal, monkeypatch):
+    runner = modal.runner(runtime={})  # the fake target has no image
     monkeypatch.setattr(runner, "run_in_box", lambda box, request: 1 / 0)
     result, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path)})
-    assert "ZeroDivisionError" in result["harness_error"] and made[0].ended and paid.seconds > 0
+    assert "ZeroDivisionError" in result["harness_error"] and modal.made[0].ended and paid.seconds > 0
 
 
-def test_several_gpus_in_one_sandbox_are_paid_each(tmp_path, monkeypatch):
-    made = []
-    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
-    runner = ModalRunner("fake", "store", gpu="B200:8")
-    monkeypatch.setattr(runner, "image", lambda: "image")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})  # the fake target has no image
+def test_several_gpus_in_one_sandbox_are_paid_each(tmp_path, modal, monkeypatch):
+    runner = modal.runner(gpu="B200:8", runtime={})  # the fake target has no image
     monkeypatch.setattr(runner, "run_in_box", lambda box, request: {})
     _, paid = runner.scratch({"target": "fake", "campaign": "fake-1", "code": str(tmp_path)})
-    assert made[0].settings["gpu"] == "B200:8" and paid.gpu == "B200:8"
+    assert modal.made[0].settings["gpu"] == "B200:8" and paid.gpu == "B200:8"
     assert paid.dollars == pytest.approx(8 * GPU_DOLLARS_PER_SECOND["B200"] * paid.seconds)
     assert gpu_type("B200:8") == ("B200", 8) and gpu_type("H100") == ("H100", 1)
 
 
-def test_the_volume_of_an_ended_campaign_is_removed(monkeypatch):
-    made = []
-    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
-    ModalRunner("fake", "store", gpu="L40S").drop_scratch("fake-1")
-    assert made == [("deleted", "scratch-fake-1", {"allow_missing": True})]
+def test_the_volume_of_an_ended_campaign_is_removed(modal):
+    modal.runner().drop_scratch("fake-1")
+    assert modal.made == [("deleted", "scratch-fake-1", {"allow_missing": True})]
 
 
-def test_weights_download_at_the_pinned_revision_and_return_once_the_volume_shows_every_file(monkeypatch):
-    made, looks = [], []
-    modal = fake_modal(made)
+def test_weights_download_at_the_pinned_revision_and_return_once_the_volume_shows_every_file(modal, monkeypatch):
+    made, looks = modal.made, []
 
     class Box(FakeBox):
         def exec(self, *command, timeout=None):
@@ -175,29 +171,20 @@ def test_weights_download_at_the_pinned_revision_and_return_once_the_volume_show
         shown = [("model/config.json", 2), ("model/vae/a.safetensors", 4 if len(looks) < 3 else 10)]
         return [SimpleNamespace(path=name, size=size, type=1) for name, size in shown]
 
-    modal.Volume.from_name = lambda name, **options: SimpleNamespace(name=name, listdir=listdir)
-    modal.Sandbox.create = lambda **settings: Box(made, **settings)
-    monkeypatch.setitem(sys.modules, "modal", modal)
+    modal.module.Volume.from_name = lambda name, **options: SimpleNamespace(name=name, listdir=listdir)
+    modal.module.Sandbox.create = lambda **settings: Box(made, **settings)
     monkeypatch.setattr("harness.runners.time.sleep", lambda seconds: None)
     monkeypatch.delenv("HF_TOKEN", raising=False)
-    monkeypatch.setattr("harness.runners.runtime",
-                        lambda target: {"weights": {"repo": "maker/model", "files": ["vae/*"], "folder": "model",
-                                                    "revision": "abc123"}})
-    runner = ModalRunner("fake", "store", gpu="L40S")
-    monkeypatch.setattr(runner, "image", lambda: "image")
-    runner.download_weights()
+    weights = {"repo": "maker/model", "files": ["vae/*"], "folder": "model", "revision": "abc123"}
+    modal.runner(runtime={"weights": weights}).download_weights()
     box, = made
     assert box.settings["secrets"] == [] and box.ended  # a token is passed only when one is set
     assert box.commands[0][-4:] == ("maker/model", '["vae/*"]', "/weights/model", "abc123")
     assert looks == ["model"] * 3
 
 
-def test_a_python_script_runs_on_a_cpu_or_on_the_runners_gpu(monkeypatch):
-    made = []
-    monkeypatch.setitem(sys.modules, "modal", fake_modal(made))
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {"cpu": 8})
-    runner = ModalRunner("fake", "", gpu="H100")
-    monkeypatch.setattr(runner, "image", lambda: "image")
+def test_a_python_script_runs_on_a_cpu_or_on_the_runners_gpu(modal):
+    made, runner = modal.made, modal.runner("", gpu="H100", runtime={"cpu": 8})
     runner.python("print(1)", {"pkg/a.py": "x = 1"})
     runner.python("print(1)", {}, gpu=True)
     assert "gpu" not in made[0].settings and (made[1].settings["gpu"], made[1].settings["cpu"]) == ("H100", 8)
@@ -351,17 +338,13 @@ class TimedOutBox(FakeBox):
         return 124
 
 
-def test_a_run_stopped_by_the_time_limit_of_its_sandbox_says_so_after_its_log(tmp_path, monkeypatch):
-    made = []
-    modal = fake_modal(made)
-    modal.Sandbox.create = lambda *command, **settings: TimedOutBox(made, **settings)
-    modal.Secret = SimpleNamespace(from_dict=lambda keys: keys)
-    monkeypatch.setitem(sys.modules, "modal", modal)
+def test_a_run_stopped_by_the_time_limit_of_its_sandbox_says_so_after_its_log(tmp_path, modal, monkeypatch):
+    made = modal.made
+    modal.module.Sandbox.create = lambda *command, **settings: TimedOutBox(made, **settings)
+    modal.module.Secret = SimpleNamespace(from_dict=lambda keys: keys)
     for key in AWS_KEYS:
         monkeypatch.setenv(key, "x")
-    monkeypatch.setattr("harness.runners.runtime", lambda target: {})
-    runner = ModalRunner("fake", str(tmp_path / "store"), gpu="L40S", timeout_s=30)
-    monkeypatch.setattr(runner, "image", lambda: "image")
+    runner = modal.runner(str(tmp_path / "store"), runtime={}, timeout_s=30)
     log = runner.run([{"arms": {"best": str(tmp_path / "code")}, "out": "attempts/fake/1"}]).log
     assert log.startswith("loaded\ncase 3\n") and "time limit of 30 s" in log and made[0].ended
 
