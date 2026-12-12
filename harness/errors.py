@@ -1,7 +1,8 @@
-"""The error that stops a command of the harness with a message for the user, and how much of a log or an error a
-message quotes. Host and GPU code both import it."""
+"""The error that stops a command of the harness with a message for the user, how much of a log or an error a
+message quotes, and the failures that a campaign prints and goes on after. Host and GPU code both import it."""
 
 import functools
+from contextlib import contextmanager
 
 LOG_TAIL = 3000  # the characters of the end of a log that a failure shows
 ERROR_TAIL = 2000  # the characters of the end of an error that a message quotes
@@ -21,3 +22,12 @@ def entry(main):
         except HarnessError as error:
             raise SystemExit(str(error)) from None
     return run
+
+
+@contextmanager
+def printed_failure(what: str):
+    """Runs the block, and prints a failure in it as "could not <what>", so that the campaign goes on."""
+    try:
+        yield
+    except Exception as error:
+        print(f"could not {what}: {error!r}", flush=True)

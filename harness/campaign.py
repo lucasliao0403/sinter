@@ -24,7 +24,7 @@ from harness.adapter import load_target
 from harness.budget import STOPPING, Budget
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
-from harness.errors import ERROR_TAIL, LOG_TAIL, HarnessError
+from harness.errors import ERROR_TAIL, LOG_TAIL, HarnessError, printed_failure
 from harness.config import (AGENT_EFFORT, AGENT_MODEL, GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, ROUNDS,
                             SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES)
 from harness.machine import Turn
@@ -55,15 +55,6 @@ def pending_stop(store, state: dict) -> str | None:
         return None
     request = json.loads(store.get(key))["id"]
     return None if request in state.get("stops_handled", []) else request
-
-
-@contextmanager
-def printed_failure(what: str):
-    """Runs the block, and prints a failure in it as "could not <what>", so that the campaign goes on."""
-    try:
-        yield
-    except Exception as error:
-        print(f"could not {what}: {error!r}", flush=True)
 
 
 @contextmanager

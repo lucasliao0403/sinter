@@ -15,12 +15,12 @@ from harness import keys, workspace
 from harness.adapter import starting_code
 from harness.backends import claude
 from harness.budget import STOPPING
-from harness.campaign import Campaign, printed_failure, scratch
+from harness.campaign import Campaign, scratch
 from harness.cases import dumps
 from harness.cli import main
 from harness.compare import Limits
 from harness.config import GPU_DOLLARS_PER_SECOND, ROUNDS
-from harness.errors import HarnessError
+from harness.errors import HarnessError, printed_failure
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
 from harness.records import attempts
