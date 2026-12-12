@@ -4,6 +4,7 @@ import os
 import sys
 from pathlib import Path
 
+from harness.errors import HarnessError
 from harness.store import STORE_ENV
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,8 +55,8 @@ def gpu_type(gpu: str) -> tuple[str, int]:
 def dollars_per_second(gpu: str) -> float:
     name, count = gpu_type(gpu)
     if name not in GPU_DOLLARS_PER_SECOND:
-        raise SystemExit(f"The harness has no price for the GPU type {name}. It knows "
-                         f"{', '.join(GPU_DOLLARS_PER_SECOND)} (GPU_DOLLARS_PER_SECOND in harness/config.py).")
+        raise HarnessError(f"The harness has no price for the GPU type {name}. It knows "
+                           f"{', '.join(GPU_DOLLARS_PER_SECOND)} (GPU_DOLLARS_PER_SECOND in harness/config.py).")
     return count * GPU_DOLLARS_PER_SECOND[name]
 
 
@@ -76,6 +77,6 @@ def store_uri(default: Path | None = None) -> str:
     uri = os.environ.get(STORE_ENV) or (f"s3://{os.environ['BENCH_S3_BUCKET']}/harness"
                                         if os.environ.get("BENCH_S3_BUCKET") else str(default or ""))
     if not uri:
-        raise SystemExit(f"No store is set. A run on Modal needs one on S3: pass --store s3://<bucket>/<prefix>, or "
-                         f"set {STORE_ENV}.")
+        raise HarnessError(f"No store is set. A run on Modal needs one on S3: pass --store s3://<bucket>/<prefix>, or "
+                           f"set {STORE_ENV}.")
     return uri if uri.startswith("s3://") else str(Path(uri).resolve())

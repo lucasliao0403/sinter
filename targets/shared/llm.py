@@ -48,6 +48,7 @@ import numpy as np
 
 from harness.adapter import Target
 from harness.cases import Case
+from harness.errors import HarnessError
 
 WEIGHTS_ENV = "WEIGHTS_DIR"  # the folder that holds the weight folders
 PROMPT_SAMPLE = 256  # the prompt positions of a case, besides the last of each request, in its output
@@ -172,9 +173,9 @@ class LanguageModel(Target):
         except ValueError:
             chosen = ()
         if not chosen or chosen != tuple(range(chosen[0], chosen[-1] + 1)):
-            raise SystemExit(f"layers={value}: give consecutive layers as <first>-<last>, as a list, or all")
+            raise HarnessError(f"layers={value}: give consecutive layers as <first>-<last>, as a list, or all")
         if chosen[0] < 0 or chosen[-1] >= self.num_layers:
-            raise SystemExit(f"layers={value}: the model has layers 0 to {self.num_layers - 1}")
+            raise HarnessError(f"layers={value}: the model has layers 0 to {self.num_layers - 1}")
         return chosen
 
     @staticmethod

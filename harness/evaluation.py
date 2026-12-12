@@ -7,6 +7,7 @@ from pathlib import Path
 from harness.adapter import TARGETS, starting_code
 from harness.compare import Limits
 from harness.config import gpu_type
+from harness.errors import HarnessError
 from harness.store import open_store
 from harness.workload import DEFAULT, hidden_key, shares
 
@@ -110,6 +111,6 @@ def limits(target: str, gpu: str, option: str = "", workload: str = DEFAULT) -> 
     known = json.loads(path.read_text()) if path.exists() else {}
     key = next((key for key in (limits_key(gpu, option, workload), limits_key(gpu, option)) if key in known), None)
     if key is None:
-        raise SystemExit(f"No allowed difference is set for {target} on {limits_key(gpu, option)}. Run "
-                         "`sinter calibrate --write` first.")
+        raise HarnessError(f"No allowed difference is set for {target} on {limits_key(gpu, option)}. Run "
+                           "`sinter calibrate --write` first.")
     return Limits.of(known[key])

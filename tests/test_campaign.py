@@ -19,6 +19,7 @@ from harness.cases import dumps
 from harness.cli import main
 from harness.compare import Limits
 from harness.config import GPU_DOLLARS_PER_SECOND, ROUNDS
+from harness.errors import HarnessError
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
 from harness.records import attempts
@@ -1005,7 +1006,7 @@ def test_a_campaign_of_a_workload_tests_its_kinds_weighs_them_and_keeps_it(tmp_p
     assert again.workload == "batched"
     with pytest.raises(SystemExit, match="workload"):
         main(["campaign", "--resume", "fake-1", "--workload", "batched", "--store", str(store.root)])
-    with pytest.raises(SystemExit, match="no workload"):
+    with pytest.raises(HarnessError, match="no workload"):
         Campaign.create(tmp_path / "fake-2", "fake", runner, dict(CAPS), workload="rush")
 
 

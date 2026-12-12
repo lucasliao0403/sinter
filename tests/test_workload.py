@@ -8,6 +8,7 @@ import pytest
 from harness import workload
 from harness.adapter import TARGETS
 from harness.cases import Case, dumps
+from harness.errors import HarnessError
 from harness.evaluation import base_job
 from harness.gpu import evaluate
 from harness.store import LocalStore
@@ -40,7 +41,7 @@ def test_the_default_workload_is_the_kinds_of_the_practice_cases_each_with_the_s
     assert workload.shares("fake") == {"1": 1 / 3, "2": 1 / 3, "3": 1 / 3}
     assert workload.hidden_key("fake") == "targets/fake/kinds/hidden.json"
     workload.check("fake")
-    with pytest.raises(SystemExit, match="no workload"):
+    with pytest.raises(HarnessError, match="no workload"):
         workload.shares("fake", "busy")
 
 
@@ -62,14 +63,14 @@ def test_a_workload_file_gives_its_kinds_their_shares_and_its_cases_are_apart(ta
 
 def test_practice_cases_that_are_not_the_kinds_of_the_workload_stop_it(targets):
     (targets / "fake" / "cases" / "busy" / "practice.json").write_text(dumps([case("practice", KINDS[0])]))
-    with pytest.raises(SystemExit, match="not one case of each"):
+    with pytest.raises(HarnessError, match="not one case of each"):
         workload.check("fake", "busy")
     (targets / "fake" / "workloads" / "busy.json").write_text(json.dumps({"kinds": [KINDS[0] | {"share": 0}]}))
-    with pytest.raises(SystemExit, match="share above 0"):
+    with pytest.raises(HarnessError, match="share above 0"):
         workload.shares("fake", "busy")
 
 
 def test_a_workload_with_no_practice_cases_stops_with_a_message(targets):
     (targets / "fake" / "cases" / "busy" / "practice.json").unlink()
-    with pytest.raises(SystemExit, match="not one case of each"):
+    with pytest.raises(HarnessError, match="not one case of each"):
         workload.check("fake", "busy")
