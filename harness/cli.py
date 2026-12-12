@@ -15,13 +15,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from harness import calibration, cleanup, hosts, install, keys, machine, report, runtime, smoke
-from harness.adapter import TARGETS, load_target, names, option_text, starting_code
+from harness.adapter import load_target, names, option_text, starting_code
 from harness.campaign import Campaign, pending_stop, scratch
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, ROUNDS, load_env, store_uri
 from harness.export import code_patches, export_branch
 from harness.gpu.arm import isolation_warning, unreadable, unreadable_message
-from harness.evaluation import alternated, evaluation_job, limits, limits_key, originals_job, read_result
+from harness.evaluation import (alternated, evaluation_job, limits, limits_file, limits_key, originals_job, read_limits,
+                                read_result, write_limits)
 from harness.profiler import (kinds_table, load_profile_job, load_summary, profile_job, read_profile, read_profiles,
                               summary)
 from harness.records import attempts, load_state, new_id
@@ -194,8 +195,8 @@ def calibrate(args) -> None:
             results = calibration.run(args.target, run_on, Path(workdir), new_id(), args.arms_per_job,
                                       args.only and args.only.split(","), extra, option=option, workload=chosen,
                                       two_arms=args.two_arms, **options(args))
-    path, key = TARGETS / args.target / "limits.json", limits_key(run_on.gpu, option, chosen)
-    known = json.loads(path.read_text()) if path.exists() else {}
+    path, key = limits_file(args.target), limits_key(run_on.gpu, option, chosen)
+    known = read_limits(args.target)
     if args.write_steps and key not in known:
         raise SystemExit(f"--write-steps keeps the tight limits of {key}, and {path} has none. Use --write.")
     made = calibration.report(results, tight=Limits.of(known[key]) if args.write_steps else None,
@@ -205,14 +206,13 @@ def calibrate(args) -> None:
     if args.write:
         if not (made["separable"] and made["cheats_rejected"]):
             raise SystemExit("No limits were written: the candidates do not separate.")
-        path.write_text(json.dumps(known | {key: made["limits"] | ({"steps": steps} if steps else {})},
-                                   indent=2) + "\n")
+        write_limits(args.target, key, made["limits"] | ({"steps": steps} if steps else {}))
         print(f"wrote the limits of {key} to {path}" + ("" if steps else ", with no step limits: rule B does not "
                                                                            "separate the candidates"))
     elif args.write_steps:
         if not steps:
             raise SystemExit("No step limits were written: rule B does not separate the candidates.")
-        path.write_text(json.dumps(known | {key: known[key] | {"steps": steps}}, indent=2) + "\n")
+        write_limits(args.target, key, known[key] | {"steps": steps})
         print(f"wrote the step limits of {key} to {path}, and kept its tight limits")
 
 

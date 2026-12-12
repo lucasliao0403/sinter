@@ -164,7 +164,7 @@ def test_calibrate_writes_the_step_limits_of_a_stored_run_and_keeps_the_pixel_li
     limits = tmp_path / "targets" / "fake" / "limits.json"
     limits.parent.mkdir(parents=True)
     limits.write_text(json.dumps({"cpu": {"mean": 0.01, "worst": 0.5}, "B200": {"mean": 1.0, "worst": 2.0}}))
-    monkeypatch.setattr("harness.cli.TARGETS", tmp_path / "targets")
+    monkeypatch.setattr("harness.evaluation.TARGETS", tmp_path / "targets")
     common = ["--target", "fake", "--store", str(store.root)]
     main(["originals", *common])
     main(["calibrate", *common, "--arms-per-job", "9"])

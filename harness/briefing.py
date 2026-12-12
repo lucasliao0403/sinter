@@ -357,6 +357,12 @@ def standing(state: dict, session_s: float) -> str:
     return "\n".join(lines)
 
 
+def agent_notes(target: str) -> str:
+    """The target's own notes for the agent, ``targets/<target>/agent_notes.md``. Empty when it has none."""
+    path = TARGETS / target / "agent_notes.md"
+    return path.read_text() if path.exists() else ""
+
+
 def packages(target: str) -> str:
     """The pinned Python packages of the target's GPU image, with the packages of its kernel tools."""
     if not runtime.exists(target):
@@ -434,7 +440,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     """``plan`` holds the sections on the current list of directions and on the open project. ``warm``: the runner
     runs warm scripts. ``shared``: its GPU runs take turns on the GPUs of one machine. ``session_s``: the most that
     the session runs."""
-    notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
+    target = load_target(state["target"])
     parts = [INSTRUCTIONS.format(gpus=gpus(state["gpu"]), again=AGAIN, alone=ALONE, correct=correctness(limits, target),
                                  output=target.output,
                                  min_effect=rule.min_effect, noise_z=rule.noise_z, passes=state["timed_passes"],
@@ -446,7 +452,7 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  repeats=state["quick_repeats"],
                                  first_kind=practice_cases(state["target"], state.get("workload", DEFAULT))[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), directions=strategy.FILE,
-                                 notes=notes.read_text() if notes.exists() else "", **timing(state, rule)),
+                                 notes=agent_notes(state["target"]), **timing(state, rule)),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
              SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output,
@@ -539,7 +545,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
     The pattern counts the attempts of this campaign, or all attempts when this campaign has none yet.
     """
     mine = [record for record in records if record.get("campaign") == state["id"]] or records
-    notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
+    target = load_target(state["target"])
     why = (f"The last {state['streak']} evaluations in a row kept no change." if state["streak"] else
            "This campaign starts from the best of an earlier campaign, which ended when its evaluations stopped "
            "keeping changes.")
@@ -547,7 +553,7 @@ def strategy_briefing(state: dict, records: list[dict], profile: str, limits: Li
                            pattern=strategy.pattern(mine, rule.min_effect), fewest=strategy.LIMITS[0],
                            most=strategy.LIMITS[1], file=strategy.FILE, template=strategy.TEMPLATE,
                            project_steps=STEPS_PER_PROJECT, correct=correctness(limits, target), output=target.output,
-                           notes=notes.read_text() if notes.exists() else "",
+                           notes=agent_notes(state["target"]),
                            packages=packages(state["target"]), machine=machine(state),
                            hosts=", ".join(SHELL_DOMAINS))
     parts = [page, *([earlier] if earlier else []),
