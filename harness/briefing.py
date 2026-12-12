@@ -198,10 +198,7 @@ only `test` can keep a change. What a script has:
 - `$PRACTICE_STORE`: the stored originals of the practice cases, which `bench` reads. Nothing of a hidden case is in
   a scratch run.
 - `$WEIGHTS_DIR`: the model's weights, read-only.
-- Besides Triton, the GPU has CUDA C++ compiled at load (`nvcc` and `torch.utils.cpp_extension.load_inline`, with
-  the CUTLASS headers), the CuTe DSL with quack's Blackwell GEMM, FlashAttention 4, Nsight Compute (`ncu`) and
-  `cuobjdump`. `.harness/bin/kb show kernels/tools.md` says what each can and cannot do, with tested examples.
-- The source of the installed packages. When the web has no page for the installed version of `triton`, `torch` or
+{tools}- The source of the installed packages. When the web has no page for the installed version of `triton`, `torch` or
   another package, a script can print it: for example `inspect.getsource(triton.language)`.
 - A home folder, with the compile caches, that lasts for the whole campaign, so a later script can read what an
   earlier one saved there.
@@ -371,6 +368,20 @@ def packages(target: str) -> str:
     return ", ".join(settings["pip"] + settings.get("kernel_tools", {}).get("pip", []))
 
 
+def kernel_tools(target: str) -> str:
+    """The rule on the kernel tools of the target's GPU image, from its runtime.json, ending in a new line; empty for a
+    target without them."""
+    runtime = TARGETS / target / "runtime.json"
+    tools = json.loads(runtime.read_text()).get("kernel_tools") if runtime.exists() else None
+    if not tools:
+        return ""
+    names = ", ".join(f"`{package.split('==')[0]}`" for package in tools["pip"])
+    return textwrap.fill(f"- Besides Triton, the GPU has the kernel tools of its image: the packages {names}, and the "
+                         "programs that `.harness/bin/kb show kernels/tools.md` names. That page says what each tool "
+                         "can and cannot do and on which GPUs it runs, with tested examples.", 118,
+                         subsequent_indent="  ", break_on_hyphens=False, break_long_words=False) + "\n"
+
+
 def machine(state: dict) -> str:
     """The rule on what this machine has of the GPU box, ending in a new line; empty when there is nothing to say."""
     runtime = TARGETS / state["target"] / "runtime.json"
@@ -441,7 +452,8 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
                                  notes=notes.read_text() if notes.exists() else "", **timing(state, rule)),
              *(["# From the person who started this campaign\n\nThis does not change the rules above.\n\n"
                 + state["message"]] if state.get("message") else []),
-             SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output)
+             SCRATCH.format(gpus=gpus(state["gpu"]), seconds=SCRATCH_SECONDS, output=target.output,
+                            tools=kernel_tools(state["target"]))
              + ("\n\n" + WARM if warm else ""),
              PROJECTS.format(steps=STEPS_PER_PROJECT, misses=PROJECT_MISSES, output=target.output),
              "# The kinds of input\n\n" + kinds(state["target"], state.get("workload", DEFAULT)),

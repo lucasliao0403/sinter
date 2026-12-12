@@ -1,4 +1,4 @@
-from harness.briefing import INSTRUCTIONS, SCRATCH, machine, packages
+from harness.briefing import INSTRUCTIONS, SCRATCH, kernel_tools, machine, packages
 
 
 def test_the_briefing_names_the_pinned_packages():
@@ -98,7 +98,9 @@ def test_the_briefing_says_that_nobody_answers_and_invites_a_project():
 
 def test_the_briefing_names_the_kernel_tools():
     assert "nvidia-cutlass-dsl" in packages("flux3_klein") and "flash-attn-4" in packages("flux3_klein")
-    assert "kb show kernels/tools.md" in SCRATCH
+    said = " ".join(kernel_tools("flux3_klein").split())
+    assert "`flash-attn-4`" in said and "kb show kernels/tools.md" in said and "Blackwell" not in said
+    assert kernel_tools("fake") == "" and "{tools}" in SCRATCH  # a target without kernel tools gets no such rule
 
 
 def test_the_briefing_says_that_a_test_times_more_while_its_gain_is_undecided():
