@@ -8,8 +8,9 @@ from conftest import base_job, edited
 
 from harness.adapter import starting_code
 from harness.gpu.arm import tool_env
-from harness.gpu.evaluate import CACHE_FOLDERS, restore_cache, run_job, save_caches
+from harness.gpu.evaluate import run_job
 from harness.gpu.job import DEFAULTS
+from harness.gpu.slots import CACHE_FOLDERS, restore_cache, save_caches
 
 # The fake model with a kernel cache: it writes one file under the home folder when it is imported.
 CACHING = ("STEPS = 8", "STEPS = 8\nfrom pathlib import Path\nKERNEL = Path.home() / '.cache' / 'kernels' / 'blur'\n"

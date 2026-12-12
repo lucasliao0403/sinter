@@ -78,7 +78,7 @@ def test_a_process_that_the_code_under_test_leaves_behind_ends_with_the_job(stor
 
 def test_a_job_as_root_of_a_user_namespace_gives_no_file_to_the_user_of_the_code_under_test(store, tmp_path,
                                                                                               monkeypatch):
-    from harness.gpu import arm
+    from harness.gpu import arm, slots
 
     chown = os.chown
 
@@ -87,7 +87,7 @@ def test_a_job_as_root_of_a_user_namespace_gives_no_file_to_the_user_of_the_code
             raise OSError(22, "Invalid argument")
         chown(path, uid, gid, **kwargs)
 
-    for module in (arm, evaluate):
+    for module in (arm, evaluate, slots):
         monkeypatch.setattr(module, "machine_root", lambda: False)
     monkeypatch.setattr(os, "chown", one_user)
     made = result(store, tmp_path, arms={"best": str(starting_code("fake")), "candidate": str(starting_code("fake"))})

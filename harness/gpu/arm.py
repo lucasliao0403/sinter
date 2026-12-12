@@ -41,7 +41,7 @@ def cuda_home() -> Path:
 
 def tool_env(home: Path) -> dict[str, str]:
     """Puts the CUDA tools and the commands of a virtual environment, such as ninja, on the path, and the compile
-    caches of the kernel tools under ``home/.cache``, which ``harness.gpu.evaluate`` stores.
+    caches of the kernel tools under ``home/.cache``, which ``harness.gpu.slots`` stores.
 
     Triton uses ``home/.triton`` and ``torch.utils.cpp_extension`` uses ``home/.cache/torch_extensions`` on their own.
     TorchInductor keeps its graphs and the Triton kernels that it compiles in ``TORCHINDUCTOR_CACHE_DIR``. The CuTe
