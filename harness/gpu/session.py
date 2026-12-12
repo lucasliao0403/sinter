@@ -93,7 +93,6 @@ class Session:
     def __init__(self, target: Target, runs: Path):
         self.target, self.runs = target, str(runs.resolve())
         self.path = sys.path[1:]  # the import path without the working folder of the process
-        self.given: set[str] = set()
 
     def run(self, request: dict) -> dict:
         code = Path(request["code"])
