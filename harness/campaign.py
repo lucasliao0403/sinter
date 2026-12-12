@@ -67,6 +67,15 @@ def pending_stop(store, state: dict) -> str | None:
 
 
 @contextmanager
+def printed_failure(what: str):
+    """Runs the block, and prints a failure in it as "could not <what>", so that the campaign goes on."""
+    try:
+        yield
+    except Exception as error:
+        print(f"could not {what}: {error!r}", flush=True)
+
+
+@contextmanager
 def scratch():
     """A temporary folder for the code of an evaluation. An arm that runs as another user can read it."""
     with tempfile.TemporaryDirectory() as work:
@@ -265,14 +274,12 @@ class Campaign:
         prefix = f"campaigns/{self.state['id']}"
         self.state["saved"], self.state["saved_at"] = time.strftime("%Y-%m-%d %H:%M:%S"), time.time()
         self.save()
-        try:
+        with printed_failure("save the campaign to the store"):
             self.store.put(f"{prefix}/workspace.bundle", workspace.bundle(self.workspace))
             for path in (self.folder / "sessions").glob(f"{self.state['sessions']:03d}.*"):  # the last session
                 self.store.put(f"{prefix}/sessions/{path.name}", path.read_bytes())
             # The state goes last, so that it never names a commit that the stored bundle does not have.
             self.store.put(f"{prefix}/state.json", json.dumps(self.state, indent=1).encode())
-        except Exception as error:
-            print(f"could not save the campaign to the store: {error!r}", flush=True)
 
     SPEND = ("gpu_dollars", "run_dollars", "final_dollars", "scratch_runs", "scratch_seconds", "scratch_dollars")
 
@@ -280,14 +287,12 @@ class Campaign:
         """Brings the GPU spend and the time in the stored state up to date during a session, so that the status
         of a running campaign shows them. The rest of the stored state stays as the last backup left it."""
         key = f"campaigns/{self.state['id']}/state.json"
-        try:
+        with printed_failure("save the spend to the store"):
             if not self.store.exists(key):
                 return
             stored = json.loads(self.store.get(key))
             stored |= {name: self.state[name] for name in self.SPEND if name in self.state}
             self.store.put(key, json.dumps(stored | {"seconds": self.seconds()}, indent=1).encode())
-        except Exception as error:
-            print(f"could not save the spend to the store: {error!r}", flush=True)
 
     @property
     def notes(self) -> list[str]:
@@ -387,12 +392,10 @@ class Campaign:
         """Whether ``sinter stop --finish`` asked the campaign to end. The store is read at most every STOP_POLL_S."""
         if self.stop_seen is None and time.time() - self.stop_looked >= STOP_POLL_S:
             self.stop_looked = time.time()
-            try:
+            with printed_failure("look for a stop request"):
                 self.stop_id = pending_stop(self.store, self.state)
                 if self.stop_id:
                     self.stop_seen = time.time()
-            except Exception as error:
-                print(f"could not look for a stop request: {error!r}", flush=True)
         return self.stop_seen is not None
 
     def ending(self) -> tuple[str, int] | None:
@@ -1097,10 +1100,8 @@ class Campaign:
         state["scratch_dollars"] = state.get("scratch_dollars", 0.0) + run.dollars
         self.save()
         self.store_spend()
-        try:
+        with printed_failure(f"record ${run.dollars:.2f} of scratch spend"):
             record_spend(self.store, run.gpu, run.seconds, run.dollars, [out])
-        except Exception as error:
-            print(f"could not record ${run.dollars:.2f} of scratch spend: {error!r}", flush=True)
 
     def note(self, arguments: list[str]) -> tuple[str, int]:
         text = " ".join(arguments).strip()
@@ -1223,10 +1224,8 @@ class Campaign:
                 self.local.held = False
             text = "\n".join(self.notes + [text])
             if self.evaluated:
-                try:
+                with printed_failure(f"store the answer of {self.evaluated}"):
                     self.store.put(f"{self.evaluated}/answer.txt", text.encode())
-                except Exception as error:
-                    print(f"could not store the answer of {self.evaluated}: {error!r}", flush=True)
             draft = home / "answers" / f"{path.stem}.tmp"
             draft.write_text(json.dumps({"text": text, "code": code}))
             draft.rename(draft.with_suffix(".json"))
