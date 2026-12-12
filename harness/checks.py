@@ -3,12 +3,10 @@
 
 from harness.compare import Limits, within
 
-PARTS = ("unchecked", "steps", "step", "bias", "decode", "loop", "backstop")
-
 
 def rule_b(check: dict | None, diffs: list[dict], limits: Limits) -> list[str]:
-    """The parts of rule B that a case fails, from ``PARTS``. None of them when its single steps show that its
-    outputs are correct.
+    """The parts of rule B that a case fails: "unchecked", "steps", "step", "bias", "decode", "loop" and "backstop".
+    None of them when its single steps show that its outputs are correct.
 
     ``check`` is the case's record in ``checks`` of the arm, or None when the case was not checked, and ``diffs`` are
     the differences of the arm's outputs of the case from the original. A check that did not finish, or that has no

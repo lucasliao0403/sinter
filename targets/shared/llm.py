@@ -38,7 +38,6 @@ import io
 import json
 import os
 import struct
-import sys
 import time
 from functools import cache
 from importlib import import_module
@@ -149,7 +148,6 @@ class LanguageModel(Target):
     rest_bytes_per_layer: int  # what a layer may hold at rest
     peak_bytes: int  # the peak of one output
 
-    stages = ("prefill", "decode")
     output = "output"
     kind = "one batch size with one prompt length and one number of new tokens"
     limits_text = ("For each position of the workload, the relative error of the hidden states that leave the last "
@@ -193,7 +191,6 @@ class LanguageModel(Target):
         return spec if self.layers == type(self).layers else spec | {"files": [*spec["files"], "*.safetensors"]}
 
     def load(self, code_dir: Path) -> None:
-        sys.path.insert(0, str(code_dir))
         import torch
 
         code, frozen = import_module(self.package), import_module(self.frozen)

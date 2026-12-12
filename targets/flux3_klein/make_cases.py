@@ -16,7 +16,6 @@ The prompts do not need to be good. They need to differ in what a lossy change d
 texture and flat color.
 """
 
-import json
 import secrets
 
 from harness.cases import GROUPS, Case
@@ -102,25 +101,19 @@ def draw(count_tokens, groups=GROUPS, workload: str = DEFAULT, avoid: frozenset[
     kinds = definition("flux3_klein", workload)["kinds"]
     drawn = [(group, kind, versions((index + (group == "hidden")) % 4, kind["text_tokens"]))
              for index, kind in enumerate(kinds) for group in groups]
-    counts = iter(count_tokens([text for _, _, texts in drawn for text in texts]))
-    fits = [(group, [text for text in texts if -(-next(counts) // PAD) * PAD == kind["text_tokens"]])
-            for group, kind, texts in drawn]
+    fits = lambda kind, count: command.padded(count, PAD) == kind["text_tokens"]
     cases = []
-    for (group, kind, _), prompt in zip(drawn, command.choose(fits, avoid)):
+    for (group, kind, _), prompt in zip(drawn, command.fitted(drawn, count_tokens, fits, avoid)):
         if prompt is None:
             raise SystemExit(f"No new prompt of kind {kind['kind']} has {kind['text_tokens']} tokens. Run it again.")
-        cases.append(Case(f"{group[0]}{int(kind['kind']):02d}", prompt, secrets.randbelow(2**32), group,
+        cases.append(Case(command.case_id(group, kind["kind"]), prompt, secrets.randbelow(2**32), group,
                           kind["kind"], {name: kind[name] for name in ("width", "height", "batch") if name in kind}))
     return cases
 
 
 def count_tokens(prompts: list[str], modal: bool) -> list[int]:
-    from harness.runners import LocalRunner, ModalRunner
-
-    runner = ModalRunner("flux3_klein", "") if modal else LocalRunner("", "flux3_klein")
-    out = runner.python(COUNT_TOKENS, {"prompts.json": json.dumps(prompts)},
-                        "{weights}/flux-3-image-klein/text_encoder", "{job}/prompts.json")
-    return json.loads(out.strip().splitlines()[-1])
+    return command.token_counts("flux3_klein", COUNT_TOKENS, prompts, modal,
+                                "{weights}/flux-3-image-klein/text_encoder")
 
 
 def table(workload: str = DEFAULT) -> str:
@@ -131,7 +124,7 @@ def table(workload: str = DEFAULT) -> str:
 
 
 def main(argv: list[str] | None = None) -> None:
-    def drawn(groups, workload, modal, avoid):
+    def drawn(groups, *, workload, modal, avoid):
         return draw(lambda prompts: count_tokens(prompts, modal), groups, workload, avoid)
 
     command.main("flux3_klein", drawn, table, argv, modal="a sandbox counts the tokens of the prompts",

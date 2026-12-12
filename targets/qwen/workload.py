@@ -4,7 +4,7 @@ tokenized once with the checkpoint's tokenizer at the pinned revision, with no s
 from pathlib import Path
 
 from harness.cases import Case
-from targets.shared.llm import PROMPT_SAMPLE, Workload, positions  # noqa: F401
+from targets.shared.llm import Workload
 
 TOKENS = Path(__file__).parent / "cases" / "tokens.npy"
 TOKENS_SHA256 = "f9f7e10b9a34aac0cfbe0678d30aae442c40f6dfc70e4a64ca4d073015483c18"  # of the ids as little-endian int32

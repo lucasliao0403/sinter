@@ -31,6 +31,8 @@ An adapter (`harness/adapter.py`) loads the code and makes the output of a case 
 - `floor`: the smallest limits that calibration sets, on the scale of `difference`.
 - the single steps, if it has them: for a language model a step can be a layer, and a state the hidden states between two layers. See [Single steps](how-it-works.md#single-steps).
 
+An image model on a GPU subclasses `ImageModel` of `targets/shared/image.py`, which times the stages that the adapter watches, makes a batch in one call when the code can and reads the peak memory. `targets/flux3_klein` and `targets/ming_image_02_design` use it.
+
 For a language model, `targets/shared/llm.py` is the adapter of a model served as an engine serves it: a model's adapter names only its start code, its weights, its tokens and its memory budget. `targets/qwen` and `targets/ergo` use it.
 
 ## Make it ready

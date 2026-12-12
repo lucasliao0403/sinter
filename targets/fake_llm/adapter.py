@@ -7,7 +7,6 @@ work that the model does, so a time is the same on every run and on every machin
 
 import io
 import math
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -22,8 +21,6 @@ def shape(case: Case) -> tuple[int, int, int]:
 
 
 class Target(Base):
-    name = "fake_llm"
-    stages = ("generate",)
     output = "output"
     kind = "one batch of requests, with one prompt length and one number of new tokens"
     limits_text = ("An output is the scores of the new tokens. Each difference of a score is divided by the root mean "
@@ -33,7 +30,6 @@ class Target(Base):
     SECONDS_PER_POSITION = 1e-5  # one hidden state of one position, computed once by one layer
 
     def load(self, code_dir: Path) -> None:
-        sys.path.insert(0, str(code_dir))
         import fakellm
 
         self.code, self.model = fakellm, fakellm.Model()

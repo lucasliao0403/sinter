@@ -14,21 +14,20 @@ from harness.adapter import TARGETS
 from harness.cases import GROUPS, Case, dumps, loads
 from harness.config import load_env, store_uri
 from harness.machine import default_store
-from harness.runners import confirm
+from harness.runners import LocalRunner, ModalRunner, confirm
 from harness.workload import DEFAULT, hidden_key
 from harness.store import open_store
 
 
 def main(target: str, draw, table, argv: list[str] | None = None, again: bool = False,
          modal: str | None = None, workloads: bool = False) -> None:
-    """``draw(groups, avoid=prompts)`` draws a case of each kind in each of ``groups``, with no hidden prompt among
-    ``prompts``, those of the practice cases the command keeps; ``choose`` picks such prompts. With ``workloads``,
-    ``draw(groups, workload, avoid=prompts)`` draws those of a workload, which the command then takes as
-    ``--workload``. ``table()`` is the table of the kinds, for README.md, and with ``workloads``
-    ``table(workload)``. ``again`` offers the command that draws new hidden cases in place of those in the store.
-    ``modal`` says what ``draw`` runs in the target's Python: ``draw`` then also gets ``modal``, true when it runs that
-    in a paid Modal CPU sandbox, with ``--modal``, and false on this machine. The command asks before a paid sandbox,
-    unless given ``--yes``."""
+    """``draw(groups, workload=name, modal=on_modal, avoid=prompts)`` draws a case of each kind of the workload
+    ``name`` in each of ``groups``, with no hidden prompt among ``prompts``, those of the practice cases the command
+    keeps; ``choose`` picks such prompts. With ``workloads`` the command takes ``--workload``, and else the workload is
+    the default one. ``table()`` is the table of the kinds, for README.md, and with ``workloads`` ``table(workload)``.
+    ``again`` offers the command that draws new hidden cases in place of those in the store. ``modal`` says what
+    ``draw`` runs in the target's Python, and offers ``--modal``: ``on_modal`` is true when ``draw`` runs that in a paid
+    Modal CPU sandbox, and false on this machine. The command asks before a paid sandbox, unless given ``--yes``."""
     parser = argparse.ArgumentParser(prog=f"python -m targets.{target}.make_cases")
     commands = ["table", "again"] if again else ["table"]
     parser.add_argument("command", nargs="?", choices=commands,
@@ -60,9 +59,8 @@ def main(target: str, draw, table, argv: list[str] | None = None, again: bool = 
     if on_modal:
         confirm(None, args.yes, modal)
     groups = ("hidden",) if keep else GROUPS
-    given = {"avoid": frozenset(case.prompt for case in practice if case.prompt)}
-    given |= {"modal": on_modal} if modal else {}
-    cases = practice + (draw(groups, workload, **given) if workloads else draw(groups, **given))
+    avoid = frozenset(case.prompt for case in practice if case.prompt)
+    cases = practice + draw(groups, workload=workload, modal=on_modal, avoid=avoid)
     check(cases)
     if not keep:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,3 +90,31 @@ def choose(drawn: list[tuple[str, list[str]]], avoid: frozenset[str] = frozenset
     return [prompt if group == "practice" else
             secrets.choice(left) if (left := [text for text in prompts if text not in avoid]) else None
             for (group, prompts), prompt in zip(drawn, chosen)]
+
+
+def case_id(group: str, kind: str) -> str:
+    """The id of the case of ``kind`` in ``group``, such as "h03"."""
+    return f"{group[0]}{int(kind):02d}"
+
+
+def padded(tokens: int, pad: int) -> int:
+    """``tokens`` rounded up to a multiple of ``pad``."""
+    return -(-tokens // pad) * pad
+
+
+def fitted(drawn: list[tuple[str, object, list[str]]], count_tokens, fits, avoid: frozenset[str]) -> list[str | None]:
+    """A prompt for each ``(group, kind, prompts)`` of ``drawn``, as ``choose`` picks it among the prompts whose token
+    count fits the kind (``fits(kind, count)``). ``count_tokens`` counts the tokens of all the prompts in one call."""
+    counts = iter(count_tokens([text for _, _, texts in drawn for text in texts]))
+    return choose([(group, [text for text in texts if fits(kind, next(counts))]) for group, kind, texts in drawn],
+                  avoid)
+
+
+def token_counts(target: str, script: str, prompts: list[str], modal: bool, tokenizer: str,
+                 files: dict[str, str] | None = None) -> list[int]:
+    """The token count of each of ``prompts``, which ``script`` prints as JSON on its last line. It runs in the
+    target's Python, in a paid Modal CPU sandbox with ``modal`` and else on this machine, with ``files`` and the
+    prompts in prompts.json, and takes ``tokenizer`` and the path of prompts.json as its arguments."""
+    runner = ModalRunner(target, "") if modal else LocalRunner("", target)
+    out = runner.python(script, (files or {}) | {"prompts.json": json.dumps(prompts)}, tokenizer, "{job}/prompts.json")
+    return json.loads(out.strip().splitlines()[-1])

@@ -147,7 +147,7 @@ def versions(style: str, width: int, height: int, tokens: int) -> list[str]:
 
 def caption(prompt_tokens: int) -> int:
     """The caption length of the transformer for a prompt of this many tokens."""
-    return -(-(QUERY + prompt_tokens) // PAD) * PAD
+    return command.padded(QUERY + prompt_tokens, PAD)
 
 
 def draw(count_tokens, groups=GROUPS, avoid: frozenset[str] = frozenset()) -> list[Case]:
@@ -158,29 +158,23 @@ def draw(count_tokens, groups=GROUPS, avoid: frozenset[str] = frozenset()) -> li
         chosen = (secrets.SystemRandom().sample(styles, len(groups)) if len(styles) >= len(groups)
                   else styles * len(groups))
         drawn += [(group, kind, versions(style, width, height, tokens)) for group, style in zip(groups, chosen)]
-    counts = iter(count_tokens([text for _, _, texts in drawn for text in texts]))
     sizes = {kind: (width, height, tokens) for kind, width, height, tokens, _, _ in KINDS}
-    fits = [(group, [text for text in texts if caption(next(counts)) == sizes[kind][2]])
-            for group, kind, texts in drawn]
+    fits = lambda kind, count: caption(count) == sizes[kind][2]
     cases = []
-    for (group, kind, _), prompt in zip(drawn, command.choose(fits, avoid)):
+    for (group, kind, _), prompt in zip(drawn, command.fitted(drawn, count_tokens, fits, avoid)):
         width, height, tokens = sizes[kind]
         if prompt is None:
             raise SystemExit(f"No new prompt of kind {kind} has {tokens} caption tokens. Run it again.")
-        cases.append(Case(f"{group[0]}{int(kind):02d}", prompt, secrets.randbelow(2**32), group, kind,
+        cases.append(Case(command.case_id(group, kind), prompt, secrets.randbelow(2**32), group, kind,
                           {"width": width, "height": height}))
     return cases
 
 
 def count_tokens(prompts: list[str], modal: bool) -> list[int]:
     from harness.adapter import starting_code
-    from harness.runners import LocalRunner, ModalRunner
 
     code = {path.name: path.read_text() for path in starting_code(TARGET).glob("*.py")}
-    runner = ModalRunner(TARGET, "") if modal else LocalRunner("", TARGET)
-    out = runner.python(COUNT_TOKENS, code | {"prompts.json": json.dumps(prompts)},
-                        "{weights}/Ming-Image-0.2-Design/mllm", "{job}/prompts.json")
-    return json.loads(out.strip().splitlines()[-1])
+    return command.token_counts(TARGET, COUNT_TOKENS, prompts, modal, "{weights}/Ming-Image-0.2-Design/mllm", code)
 
 
 def table() -> str:
@@ -197,8 +191,10 @@ def image_tokens(width: int, height: int) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
-    command.main(TARGET, lambda groups, modal, avoid: draw(lambda prompts: count_tokens(prompts, modal), groups, avoid),
-                 table, argv, modal="a sandbox counts the tokens of the prompts")
+    def drawn(groups, *, workload, modal, avoid):
+        return draw(lambda prompts: count_tokens(prompts, modal), groups, avoid)
+
+    command.main(TARGET, drawn, table, argv, modal="a sandbox counts the tokens of the prompts")
 
 
 if __name__ == "__main__":

@@ -9,13 +9,12 @@ of a test fit on one B200 (178 GiB).
 """
 
 from targets.qwen.workload import WORKLOAD
-from targets.shared.llm import LanguageModel, MemoryRule, relative_error  # noqa: F401
+from targets.shared.llm import LanguageModel
 
 FOLDER = "Qwen3.8-27B"
 
 
 class Target(LanguageModel):
-    name = "qwen"
     package = "qwen"
     frozen = "targets.qwen.frozen"
     folder = FOLDER

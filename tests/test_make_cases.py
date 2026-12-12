@@ -13,7 +13,7 @@ def table():
     return "the table"
 
 
-def draw(groups, avoid=frozenset()):
+def draw(groups, *, workload, modal, avoid):
     return [Case(f"{group[0]}01", "", 7, group, "1", {"batch": 2}) for group in groups]
 
 
@@ -55,8 +55,8 @@ def test_it_keeps_the_practice_cases_and_draws_hidden_ones_of_their_kinds(store,
     command.main("model", draw, table, [])
     kept = path.read_bytes()
     seeds = itertools.count(11)
-    redraw = lambda groups, avoid: [Case(f"{group[0]}01", "", next(seeds), group, "1", {"batch": 2})
-                                    for group in groups]
+    redraw = lambda groups, **rest: [Case(f"{group[0]}01", "", next(seeds), group, "1", {"batch": 2})
+                                     for group in groups]
     command.main("model", redraw, table, ["again"], again=True)
     assert path.read_bytes() == kept and [case.seed for case in loads(store.get(KEY).decode())] == [11]
     command.main("model", redraw, table, ["again", "--new-practice"], again=True)
@@ -67,7 +67,7 @@ def test_it_stops_when_the_practice_cases_are_not_of_the_kinds_it_draws(store, t
     path = tmp_path / "targets" / "model" / "cases" / "practice.json"
     command.main("model", draw, table, [])
     kept = path.read_bytes()
-    other = lambda groups, avoid: [Case(f"{group[0]}01", "", 7, group, "1", {"batch": 3}) for group in groups]
+    other = lambda groups, **rest: [Case(f"{group[0]}01", "", 7, group, "1", {"batch": 3}) for group in groups]
     with pytest.raises(SystemExit, match="--new-practice"):
         command.main("model", other, table, ["again"], again=True)
     assert path.read_bytes() == kept
@@ -76,23 +76,23 @@ def test_it_stops_when_the_practice_cases_are_not_of_the_kinds_it_draws(store, t
 
 
 def test_it_stops_when_a_hidden_prompt_is_the_practice_prompt(store, tmp_path):
-    cat = lambda groups, avoid: [Case(f"{group[0]}01", "a cat" if group == "practice" else "a dog", 7, group, "1",
-                               {"batch": 2}) for group in groups]
+    cat = lambda groups, **rest: [Case(f"{group[0]}01", "a cat" if group == "practice" else "a dog", 7, group, "1",
+                                {"batch": 2}) for group in groups]
     command.main("model", cat, table, [])
     with pytest.raises(SystemExit, match="is a practice prompt"):
-        command.main("model", lambda groups, avoid: [Case("h01", "a cat", 8, "hidden", "1", {"batch": 2})], table,
+        command.main("model", lambda groups, **rest: [Case("h01", "a cat", 8, "hidden", "1", {"batch": 2})], table,
                      ["again"], again=True)
 
 
 def test_it_gives_the_draw_the_practice_prompts_it_keeps(store, tmp_path):
-    cat = lambda groups, avoid: [Case(f"{group[0]}01", f"a {group} cat", 7, group, "1", {"batch": 2})
-                                 for group in groups]
+    cat = lambda groups, **rest: [Case(f"{group[0]}01", f"a {group} cat", 7, group, "1", {"batch": 2})
+                                  for group in groups]
     command.main("model", cat, table, [])
     given = []
-    dog = lambda groups, avoid: given.append(avoid) or [Case("h01", "a dog", 8, "hidden", "1", {"batch": 2})]
+    dog = lambda groups, avoid, **rest: given.append(avoid) or [Case("h01", "a dog", 8, "hidden", "1", {"batch": 2})]
     command.main("model", dog, table, ["again"], again=True)
     assert given == [{"a practice cat"}]
-    command.main("model", lambda groups, avoid: given.append(avoid) or cat(groups, avoid), table,
+    command.main("model", lambda groups, avoid, **rest: given.append(avoid) or cat(groups, avoid=avoid), table,
                  ["again", "--new-practice"], again=True)
     assert given[1] == set()
 

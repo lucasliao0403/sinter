@@ -11,7 +11,7 @@ import pytest
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN, ends
 from test_caches import CACHING
 
-from harness import keys, strategy, workspace
+from harness import keys, workspace
 from harness.adapter import starting_code
 from harness.backends import claude
 from harness.campaign import STOPPING, Campaign, scratch
@@ -26,14 +26,19 @@ from harness.runners import LocalRunner, Run
 from harness.store import LocalStore
 
 CAPS = {"gpu_dollars": 10.0, "agent_dollars": 10.0, "hours": 1.0, "max_failures_in_a_row": 2}
-AGENT = '''
-import json, pathlib, subprocess, sys
-if "--resume" in sys.argv:  # a nudge: this scripted agent has nothing more to do
-    print('{{"type": "result"}}')
-    raise SystemExit
+# The start of a scripted agent: ``run`` runs a command and returns what it printed, ``source`` is the code that the
+# agent changes, and ``edit`` replaces a text in it.
+START = '''
+import json, pathlib, subprocess, sys, time
 run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
 source = pathlib.Path("fakemodel.py")
-source.write_text(source.read_text().replace({old!r}, {new!r}))
+edit = lambda old, new: source.write_text(source.read_text().replace(old, new))
+'''
+NUDGED = '''if "--resume" in sys.argv:  # a nudge: this scripted agent has nothing more to do
+    print('{"type": "result"}')
+    raise SystemExit
+'''
+AGENT = '''edit({old!r}, {new!r})
 unknown = run(".harness/bin/test", "9", "a hypothesis")
 diff = run(".harness/bin/git", "diff", "--stat")
 no_hypothesis = run(".harness/bin/test")
@@ -53,10 +58,16 @@ def campaign(tmp_path) -> Campaign:
     return Campaign.create(tmp_path / "fake-1", "fake", runner, dict(CAPS))
 
 
+def agent(tmp_path, name: str, body: str) -> list[str]:
+    """The command of a scripted agent, in ``name``, that runs ``body`` after ``START``."""
+    script = tmp_path / name
+    script.write_text(START + body)
+    return [sys.executable, str(script)]
+
+
 def session(campaign: Campaign, tmp_path, edit, subject: str, kind: str = "1") -> dict:
-    script = tmp_path / "agent.py"
-    script.write_text(AGENT.format(old=edit[0], new=edit[1], subject=subject, kind=kind))
-    return campaign.session(arguments=[sys.executable, str(script)])
+    body = NUDGED + AGENT.format(old=edit[0], new=edit[1], subject=subject, kind=kind)
+    return campaign.session(arguments=agent(tmp_path, "agent.py", body))
 
 
 def test_a_hypothesis_of_several_lines_is_kept_whole_on_one_line(campaign):
@@ -318,10 +329,7 @@ def test_a_session_with_no_result_failed_unless_the_harness_ended_it_at_its_dead
     assert ended["is_error"] and not ended["lost"] and not ended["unstarted"]
 
 
-STOPPED = """
-import json, pathlib, subprocess, sys, time
-run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
-pathlib.Path(sys.argv[1]).parent.mkdir(parents=True, exist_ok=True)
+STOPPED = """pathlib.Path(sys.argv[1]).parent.mkdir(parents=True, exist_ok=True)
 pathlib.Path(sys.argv[1]).write_text('{"id": "stop-1"}')  # sinter stop --finish, during the session
 time.sleep(0.5)
 out = {"tested": run(".harness/bin/test", "1", "a change")}
@@ -336,11 +344,10 @@ def test_a_stop_request_ends_the_session_as_the_time_limit_does_and_then_the_cam
     monkeypatch.setattr("harness.campaign.GRACE_S", 1)
     monkeypatch.setattr("harness.campaign.STOP_POLL_S", 0)
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
-    script, request = tmp_path / "stopped.py", campaign.store.root / keys.stop(campaign.state["id"])
-    script.write_text(STOPPED)
+    command, request = agent(tmp_path, "stopped.py", STOPPED), campaign.store.root / keys.stop(campaign.state["id"])
     campaign.worked = True  # the ended session reports no cost, which is no failure to reach the model
     session = campaign.session
-    campaign.session = lambda model, effort=None: session(model, arguments=[sys.executable, str(script), str(request)])
+    campaign.session = lambda model, effort=None: session(model, arguments=[*command, str(request)])
     started = time.time()
     assert campaign.run() == STOPPING
     assert time.time() - started < 30 and campaign.state["sessions"] == 1
@@ -375,15 +382,7 @@ def test_a_gpu_budget_that_cannot_pay_for_one_more_session_stops_a_campaign(camp
 
 # A scripted agent for the tests of a change that takes several sessions. ``body`` is Python that uses ``run``
 # and ``edit`` and fills ``out``.
-STEPS = '''
-import json, pathlib, subprocess, sys
-if "--resume" in sys.argv:  # a nudge: this scripted agent has nothing more to do
-    print('{{"type": "result"}}')
-    raise SystemExit
-run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
-source = pathlib.Path("fakemodel.py")
-edit = lambda old, new: source.write_text(source.read_text().replace(old, new))
-out = {{}}
+STEPS = '''out = {{}}
 {body}
 print(json.dumps({{"type": "result", "total_cost_usd": 0.0, "source": source.read_text()}} | out))
 '''
@@ -391,9 +390,7 @@ WRONG = "        x = x * 0\n"  # a line that makes every image black
 
 
 def scripted(campaign: Campaign, tmp_path, body: str) -> dict:
-    script = tmp_path / "steps.py"
-    script.write_text(STEPS.format(body=body))
-    return campaign.session(arguments=[sys.executable, str(script)])
+    return campaign.session(arguments=agent(tmp_path, "steps.py", NUDGED + STEPS.format(body=body)))
 
 
 WHEN_COMMITTED = ("import time\n"
@@ -866,11 +863,7 @@ def test_each_step_counts_only_its_own_scratch_runs(campaign, tmp_path, monkeypa
 
 # A scripted agent whose first session runs ``first`` and whose resumed session runs ``then``. Each prints its own
 # result, with the arguments that it got.
-RESUMED = '''
-import json, pathlib, subprocess, sys
-run = lambda *line: subprocess.run(line, capture_output=True, text=True).stdout
-source = pathlib.Path("fakemodel.py")
-out = {{"argv": sys.argv[1:]}}
+RESUMED = '''out = {{"argv": sys.argv[1:]}}
 if "--resume" in sys.argv:
     out["cost"] = 0.5
 {then}
@@ -882,9 +875,7 @@ print(json.dumps({{"type": "result", "total_cost_usd": out["cost"], "result": "d
 
 
 def resumed(campaign: Campaign, tmp_path, first: str = "    pass", then: str = "    pass") -> dict:
-    script = tmp_path / "resumed.py"
-    script.write_text(RESUMED.format(first=first, then=then))
-    return campaign.session(arguments=[sys.executable, str(script)])
+    return campaign.session(arguments=agent(tmp_path, "resumed.py", RESUMED.format(first=first, then=then)))
 
 
 def sessions_of(campaign: Campaign) -> list[dict]:

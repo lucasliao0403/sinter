@@ -21,13 +21,5 @@ KINDS = [
 ]
 
 
-def draw():
-    return make_cases.draw(KINDS)
-
-
-def table() -> str:
-    return make_cases.table(KINDS)
-
-
 if __name__ == "__main__":
     make_cases.main(TARGET, KINDS)

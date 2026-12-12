@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import TARGETS, load_target, starting_code
+from harness.adapter import TARGETS, load_code, load_target, starting_code
 from harness.workload import practice_cases
 from harness.briefing import briefing
 from harness.calibration import report, run, table
@@ -60,7 +60,7 @@ def edited(tmp_path: Path, name: str, *edits: tuple[str, str]) -> Path:
 
 def test_the_output_is_float_scores_and_the_chain_of_its_layers():
     target = load_target("fake_llm")
-    target.load(starting_code("fake_llm"))
+    load_code(target, starting_code("fake_llm"))
     for case in practice_cases("fake_llm"):
         made = target.generate(case)
         assert made.dtype == np.float32 and made.shape == (case.params["batch"], case.params["new_tokens"], 64)

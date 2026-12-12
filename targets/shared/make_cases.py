@@ -25,7 +25,7 @@ def draw(kinds: list[Kind], groups=GROUPS) -> list[Case]:
     cases = []
     for group in groups:
         for kind, batch, prompt, new, _ in kinds:
-            cases.append(Case(f"{group[0]}{int(kind):02d}", "", secrets.randbelow(2**32), group, kind,
+            cases.append(Case(command.case_id(group, kind), "", secrets.randbelow(2**32), group, kind,
                               {"batch": batch, "prompt_tokens": prompt, "new_tokens": new}))
     return cases
 
@@ -37,4 +37,5 @@ def table(kinds: list[Kind]) -> str:
 
 
 def main(target: str, kinds: list[Kind], argv: list[str] | None = None) -> None:
-    command.main(target, lambda groups, avoid: draw(kinds, groups), lambda: table(kinds), argv, again=True)  # no prompts
+    command.main(target, lambda groups, *, workload, modal, avoid: draw(kinds, groups), lambda: table(kinds), argv,
+                 again=True)  # one workload and no prompts

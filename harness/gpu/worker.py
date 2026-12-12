@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import Target, load_target
+from harness.adapter import Target, load_code, load_target
 from harness.cases import Case
 from harness.gpu.stacks import sampled
 
@@ -23,7 +23,7 @@ from harness.gpu.stacks import sampled
 def handle(target: Target, code: Path, request: dict) -> dict:
     if request["op"] == "load":
         def load() -> None:
-            target.load(code)
+            load_code(target, code)
             target.sync()
 
         start = time.perf_counter()
