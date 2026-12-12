@@ -7,8 +7,7 @@ rule says that the candidate cannot be kept. Nothing here is specific to one clo
 
 The file holds one job (``harness.gpu.job``) or a list of jobs.
 
-While the arms start, the job reads the target's weight files once, in parallel parts, so that the loads find them
-in memory. Nothing is timed before that read ends.
+While the arms start, the job reads the target's weight files ahead (``harness.gpu.weights``).
 
 A compile cache holds the kernels that an arm compiled at load. With it, the next load of the same code compiles
 less. A cache never holds anything from a hidden prompt: a job with ``stop`` packs its caches before its first
@@ -41,8 +40,7 @@ from pathlib import Path
 
 import numpy as np
 
-from harness import keys, machine, runtime
-from harness.adapter import load_target
+from harness import keys, machine
 from harness.config import gpu_type
 from harness.errors import HarnessError, entry
 from harness.workload import practice_cases
@@ -51,6 +49,7 @@ from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm, machine_root
 from harness.gpu.job import (CHECKS, DEFAULTS, SPENT, THREADS, difference, load_cases, output_key, spent, to_npy,
                               workload)
+from harness.gpu.weights import AHEAD, read_ahead, read_weights
 from harness.gpu.place import latest, place, set_times
 from harness.gpu.processes import end_all
 from harness.store import open_store
@@ -63,48 +62,6 @@ CACHE_FOLDERS = (".triton", ".cache")
 CACHE_LIMIT = 256 * 2**20  # a larger cache is not stored
 
 STATE_BYTES = 2 * 2**30  # the stored states that the single-step checks hold in memory at most
-READERS, PART = 16, 1 << 30  # the threads that read the weights ahead, and the bytes of one part of a file
-
-
-def weight_files(job: dict) -> list[Path]:
-    """The weight files of the job's target and options under ``$WEIGHTS_DIR``, as its runtime.json names them. None
-    without ``$WEIGHTS_DIR`` or a runtime.json."""
-    if not os.environ.get("WEIGHTS_DIR") or not runtime.exists(job["target"]):
-        return []
-    weights = load_target(job["target"], job.get("option", "")).weights(runtime.read(job["target"])["weights"])
-    folder = Path(os.environ["WEIGHTS_DIR"]) / weights["folder"]
-    return sorted({path for pattern in weights["files"] for path in folder.glob(pattern) if path.is_file()})
-
-
-def read_part(path: Path, offset: int, length: int) -> int:
-    """Reads ``length`` bytes of a file from ``offset`` and returns how many it read."""
-    buffer, done = memoryview(bytearray(16 << 20)), 0
-    with open(path, "rb", buffering=0) as file:
-        file.seek(offset)
-        while done < length and (count := file.readinto(buffer[:min(len(buffer), length - done)])):
-            done += count
-    return done
-
-
-def read_ahead(job: dict) -> ThreadPoolExecutor:
-    """Starts to read the weight files in parts of ``PART`` bytes on ``READERS`` threads: a network volume serves
-    parallel reads faster than a loader that reads one file after the other. ``read_weights`` waits for the end."""
-    pool = ThreadPoolExecutor(READERS)
-    for path in weight_files(job):
-        size = path.stat().st_size
-        for offset in range(0, size, PART):
-            pool.submit(read_part, path, offset, min(PART, size - offset))
-    return pool
-
-
-AHEAD = []  # the reads that the job runs now
-
-
-def read_weights() -> None:
-    """Waits until the job has read its weight files ahead, so that the reads disturb no timing."""
-    with spent("read_ahead"):
-        while AHEAD:
-            AHEAD.pop().shutdown()
 
 
 def arm_at(name: str, code: str, index: int, job: dict, store, workdir: Path, packed: dict | None = None) -> Arm:
