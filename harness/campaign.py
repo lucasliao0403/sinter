@@ -563,13 +563,13 @@ class Campaign:
 
     def directions(self, final: bool = False) -> tuple[str, int]:
         """Checks the list of directions that the agent wrote, and stores it. ``final``, at the end of the session,
-        stores a list with problems too, as long as it has a direction."""
+        stores a list with problems too, as long as it has a direction and this session stored no list."""
         path = self.workspace / strategy.FILE
         text = path.read_text(errors="replace") if path.is_file() else ""
         found = strategy.problems(text) if text else [f"There is no file {strategy.FILE} in this folder."]
-        if found and not (final and strategy.parse(text)):
-            return "The list is not stored.\n" + "\n".join(f"- {problem}" for problem in found), 1
         lists, session = self.state.setdefault("strategies", []), self.state["sessions"] + 1
+        if found and not (final and strategy.parse(text) and not self.listed(lists)):
+            return "The list is not stored.\n" + "\n".join(f"- {problem}" for problem in found), 1
         if self.listed(lists):  # a second run in the same session replaces the list of the first
             lists.pop()
         lists.append(strategy.entry(len(lists) + 1, session, text))

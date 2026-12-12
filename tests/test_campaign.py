@@ -11,7 +11,7 @@ import pytest
 from conftest import FAST, FAST_BUT_ONE_KIND_SLOW, FEWER_STEPS, HIDDEN
 from test_caches import CACHING
 
-from harness import workspace
+from harness import strategy, workspace
 from harness.adapter import starting_code
 from harness.backends import claude
 from harness.campaign import STOPPING, Campaign, scratch, stop_key
@@ -631,6 +631,15 @@ def test_any_session_can_store_a_new_list_of_directions(campaign, tmp_path):
     assert [listed["session"] for listed in campaign.state["strategies"]] == [1, 2]
     assert campaign.state["strategy_sessions"] == []  # neither session was a strategy session
     assert "## 2. a fused step" in campaign.answer({"command": "kb", "arguments": ["strategy", "2"]})[0]
+
+
+def test_a_list_with_problems_at_the_end_of_the_session_keeps_the_list_of_the_session(campaign):
+    (campaign.workspace / "directions.md").write_text(DIRECTIONS)
+    assert campaign.directions()[1] == 0
+    (campaign.workspace / "directions.md").write_text(DIRECTIONS.replace("## 2.", "## 3."))
+    text, code = campaign.directions(final=True)
+    assert code == 1 and "Number the directions" in text and len(campaign.state["strategies"]) == 1
+    assert campaign.store.get(strategy.key(campaign.state["id"], 1)).decode() == DIRECTIONS
 
 
 def test_a_strategy_session_with_no_list_that_failed_runs_again(campaign, monkeypatch):
