@@ -13,6 +13,7 @@ import statistics
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from itertools import takewhile
@@ -88,6 +89,14 @@ class Session:
     earlier: list[dict] = field(default_factory=list)  # the attempts of this campaign before this session
 
 
+@dataclass(frozen=True)
+class Command:
+    """A command of the agent, ``.harness/bin/<name>``: the method of ``Campaign`` that answers it, given the
+    command's arguments, and whether a strategy session may run it."""
+    answer: Callable[["Campaign", list[str]], tuple[str, int]]
+    strategy: bool = False
+
+
 class Campaign:
     def __init__(self, folder: Path, runner):
         self.folder, self.runner = folder, runner
@@ -125,7 +134,7 @@ class Campaign:
         folder.mkdir(parents=True)
         base = workspace.create(folder / "workspace", target)
         best = workspace.apply(folder / "workspace", start) if start else base
-        agent.install_commands(folder / "workspace")
+        agent.install_commands(folder / "workspace", COMMANDS)
         state = {"id": folder.name, "target": target, "gpu": runner.gpu, "base": base, "best": best, "caps": caps,
                  "created": time.time(), "gpu_dollars": 0.0, "agent_dollars": 0.0, "run_dollars": None, "streak": 0,
                  "sessions": 0, "kept": 0, "baseline_s": None, "best_s": None, "profile": None, "final": None,
@@ -144,7 +153,7 @@ class Campaign:
         store = open_store(runner.store)
         state = store.get(keys.state(folder.name))
         workspace.restore(folder / "workspace", store.get(keys.bundle(folder.name)))
-        agent.install_commands(folder / "workspace")
+        agent.install_commands(folder / "workspace", COMMANDS)
         (folder / "state.json").write_bytes(state)
         return cls(folder, runner)
 
@@ -394,9 +403,10 @@ class Campaign:
         if self.state["streak"] % STRATEGY_EVERY == 0:
             self.state["strategy_due"] = True
 
-    def directions(self, final: bool = False) -> tuple[str, int]:
-        """Checks the list of directions that the agent wrote, and stores it. ``final``, at the end of the session,
-        stores a list with problems too, as long as it has a direction and this session stored no list."""
+    def directions(self, arguments: list[str] = (), final: bool = False) -> tuple[str, int]:
+        """Checks the list of directions that the agent wrote, and stores it. The command takes no ``arguments``.
+        ``final``, at the end of the session, stores a list with problems too, as long as it has a direction and this
+        session stored no list."""
         path = self.workspace / strategy.FILE
         text = path.read_text(errors="replace") if path.is_file() else ""
         found = strategy.problems(text) if text else [f"There is no file {strategy.FILE} in this folder."]
@@ -964,35 +974,22 @@ class Campaign:
                 "each occurrence, and every operation and kernel, with its stage and its whole name. "
                 "`.harness/profiles/<kind>.json` holds the same numbers.")
 
+    def show_profile(self, arguments: list[str]) -> tuple[str, int]:
+        return self.profile_text() or "No profile yet.", 0
+
+    def query(self, arguments: list[str]) -> tuple[str, int]:
+        return kb.answer(arguments, self.store, self.state["target"], self.state["id"],
+                         self.state.get("handoffs", [])), 0
+
     def answer(self, request: dict) -> tuple[str, int]:
-        if self.current.strategy and request["command"] not in ("directions", "profile", "kb", "handoff"):
+        """The text and the exit code of one command of the agent."""
+        command = COMMANDS.get(request["command"])
+        if self.current.strategy and not (command and command.strategy):
             return ("This is a strategy session. It writes no code and runs no test: write the list of "
                     f"directions to {strategy.FILE} and run .harness/bin/directions."), 1
-        match request["command"]:
-            case "test":
-                return self.test(request["arguments"])
-            case "note":
-                return self.note(request["arguments"])
-            case "scratch":
-                return self.run_script(request["arguments"])
-            case "profile":
-                return self.profile_text() or "No profile yet.", 0
-            case "kb":
-                return kb.answer(request["arguments"], self.store, self.state["target"], self.state["id"],
-                                 self.state.get("handoffs", [])), 0
-            case "direction":
-                return self.choose_direction(request["arguments"])
-            case "handoff":
-                return self.write_handoff(request["arguments"])
-            case "project":
-                return self.start_project(request["arguments"])
-            case "checkpoint":
-                return self.checkpoint(request["arguments"])
-            case "end-project":
-                return self.close_project(request["arguments"])
-            case "directions":
-                return self.directions()
-        return "Unknown command.", 1
+        if not command:
+            return "Unknown command.", 1
+        return command.answer(self, request["arguments"])
 
     # The loop.
 
@@ -1000,7 +997,8 @@ class Campaign:
         """One session of the agent. Returns what the session reported."""
         workspace.reset(self.workspace, self.state["best"])
         self.current = Session(strategy=bool(self.state.get("strategy_due")))
-        agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
+        # A campaign that continues gets the commands as they are now.
+        agent.install_commands(self.workspace, COMMANDS)
         self.server.answering = {}
         self.start_step()
         shutil.rmtree(self.workspace / workspace.PRIVATE / "scratch", ignore_errors=True)
@@ -1173,3 +1171,12 @@ class Campaign:
         self.state["final"] = {"out": out, "decision": decide(result, self.limits, self.rule)}
         self.backup()
         return self.state["final"]
+
+
+# The agent's commands, by name. Each is a copy of ``harness/client.py`` in the workspace.
+COMMANDS = {"test": Command(Campaign.test), "profile": Command(Campaign.show_profile, strategy=True),
+            "kb": Command(Campaign.query, strategy=True), "note": Command(Campaign.note),
+            "scratch": Command(Campaign.run_script), "directions": Command(Campaign.directions, strategy=True),
+            "direction": Command(Campaign.choose_direction), "project": Command(Campaign.start_project),
+            "checkpoint": Command(Campaign.checkpoint), "end-project": Command(Campaign.close_project),
+            "handoff": Command(Campaign.write_handoff, strategy=True)}
