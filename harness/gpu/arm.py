@@ -210,6 +210,5 @@ class Arm:
     def log_size(self) -> int:
         return self.log_path.stat().st_size
 
-    def log_tail(self, end: int | None = None, length: int = 4000) -> str:
-        data = self.log_path.read_bytes()[:end]
-        return data[-length:].decode(errors="replace")
+    def log_tail(self) -> str:
+        return self.log_path.read_bytes()[-4000:].decode(errors="replace")
