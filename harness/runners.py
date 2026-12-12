@@ -477,8 +477,8 @@ class ModalRunner:
             if not (missing := [path for path, size in wanted.items() if shown.get(path) != size]):
                 return
             time.sleep(VOLUME_POLL_S)
-        raise HarnessError(f"after {WEIGHTS_WAIT_S // 60} minutes the weights volume still lacks {len(missing)} files, such as "
-                           f"{missing[0]}")
+        raise HarnessError(f"after {WEIGHTS_WAIT_S // 60} minutes the weights volume still lacks {len(missing)} files, "
+                           f"such as {missing[0]}")
 
     def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
                gpu: bool = False) -> str:
