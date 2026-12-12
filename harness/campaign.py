@@ -188,6 +188,8 @@ class Campaign:
         self.handoff = None  # the note that the agent left for the next session
         self.last_diff = None  # the change of the last attempt stored, or the change that a step started from
         self.scripts = 0  # the scratch runs of this session
+        self.step_runs = 0  # the scratch runs of the step of a project that this session is
+        self.step_paid = 0.0  # what scratch runs had cost when that step started
         self.earlier = []  # the attempts of this campaign before this session
         # Each command of the agent runs in a thread of its own. It holds the lock while it reads or changes the
         # state and the workspace, and lets it go while it waits for a GPU run, so that other commands run then.
@@ -727,11 +729,11 @@ class Campaign:
             return 'Say what this step did: .harness/bin/checkpoint <kinds> "<one sentence>".', 1
         commit = self.commit_files(what)
         if commit == self.state["best"]:
-            if not self.scripts:
+            if not self.step_runs:
                 return ("Nothing to store. The files are the same as the current best. A step with no change of the "
                         "code needs a scratch run."), 1
             # A step of scratch runs only: there is nothing to test, and the sentence holds what the step found.
-            self.record(new_id(), commit, "checkpoint", [f"no change of the code; {self.scripts} scratch runs"],
+            self.record(new_id(), commit, "checkpoint", [f"no change of the code; {self.step_runs} scratch runs"],
                         {}, {"seconds": 0.0, "dollars": 0.0}, what)
             return (f"The checkpoint is stored, with no change of the code and no test: step {self.chain['step']} of "
                     f"{STEPS_PER_PROJECT} of project {project['name']!r}."), 0
@@ -761,12 +763,13 @@ class Campaign:
         project when it is done. The next step starts from the files of the last attempt."""
         verdicts = [record["verdict"] for record in records]
         project["step"] = self.chain["step"]
-        dollars = self.state.get("scratch_dollars", 0.0) - getattr(self, "scratch_paid", 0.0)
+        dollars = self.state.get("scratch_dollars", 0.0) - self.step_paid
         last = records[-1] if records else None
         project["steps"].append({"step": self.chain["step"], "attempt": last and last["id"],
                                  "outcome": ", ".join(verdicts) or "nothing stored",
-                                 "what": last["hypothesis"] if last else "", "scratch_runs": self.scripts,
+                                 "what": last["hypothesis"] if last else "", "scratch_runs": self.step_runs,
                                  "scratch_dollars": dollars})
+        self.start_step()
         if last:
             project["last"] = last["id"]
         correct = lambda record: all((record.get("decision", {}).get("correct") or {"none": False}).values())
@@ -779,6 +782,10 @@ class Campaign:
             self.end_project(project, f"{PROJECT_MISSES} steps in a row ended with no correct checkpoint")
         elif project["step"] >= STEPS_PER_PROJECT:
             self.end_project(project, f"it used its {STEPS_PER_PROJECT} steps")
+
+    def start_step(self) -> None:
+        """Counts the scratch runs of a step of a project from here."""
+        self.step_runs, self.step_paid = 0, self.state.get("scratch_dollars", 0.0)
 
     def end_project(self, project: dict, reason: str) -> str:
         """Closes a project. It counts as one failure unless a test of it was kept. Returns what the agent sees."""
@@ -797,6 +804,7 @@ class Campaign:
         if self.chain.get("project") == project["id"] and (records := self.step_records(project)):
             self.close_step(project, records)
         self.chain = {}
+        self.start_step()
         return self.end_project(project, reason) if project["status"] == "open" else (
             f"Project {project['name']!r} is closed: {project['reason']}.")
 
@@ -995,6 +1003,7 @@ class Campaign:
                 return (f"No script {arguments[0]}. Name a .py file in this folder, outside .harness/, by its path "
                         "from the top of the folder."), 1
             self.scripts += 1
+            self.step_runs += 1
             number, out = self.scripts, f"scratch/{self.state['target']}/{new_id()}"
             best = workspace.export(self.workspace, self.state["best"], Path(work) / "best")
             # The script reads the practice part of the originals.
@@ -1213,7 +1222,7 @@ class Campaign:
         self.strategy = bool(self.state.get("strategy_due"))
         agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
         self.scripts, self.answering = 0, {}
-        self.scratch_paid = self.state.get("scratch_dollars", 0.0)  # what scratch runs had cost before this session
+        self.start_step()
         shutil.rmtree(self.workspace / workspace.PRIVATE / "scratch", ignore_errors=True)
         (self.workspace / strategy.FILE).unlink(missing_ok=True)  # git ignores it, so a reset leaves it
         started = self.started = time.time()  # the time of the session includes the profile of the best

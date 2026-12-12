@@ -18,7 +18,7 @@ from harness.campaign import STOPPING, Campaign, scratch, stop_key
 from harness.cases import dumps
 from harness.cli import main
 from harness.compare import Limits
-from harness.config import ROUNDS
+from harness.config import GPU_DOLLARS_PER_SECOND, ROUNDS
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
 from harness.records import attempts
@@ -829,6 +829,22 @@ def test_a_project_step_of_scratch_runs_only_ends_with_a_checkpoint(campaign, tm
     assert "step 2 of 15" in second["end"] and project["misses"] == 0
     page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
     assert "changed no file" in page and "the old kernel takes 3 ms" in page
+
+
+def test_each_step_counts_only_its_own_scratch_runs(campaign, tmp_path, monkeypatch):
+    monkeypatch.setitem(GPU_DOLLARS_PER_SECOND, "cpu", 0.01)
+    step(campaign, tmp_path, 1, "run('.harness/bin/project', 'a', 'a plan')")
+    bench = "pathlib.Path('scratch').mkdir(exist_ok=True)\npathlib.Path('scratch/b.py').write_text('print(3)')\n"
+    report = step(campaign, tmp_path, 2, bench + "out['ran'] = run('.harness/bin/scratch', 'scratch/b.py')\n"
+                  "out['a'] = run('.harness/bin/checkpoint', '1', 'step 2')\n"
+                  "run('.harness/bin/project', 'b', 'another plan')\n"
+                  "run('.harness/bin/git', 'reset', '--hard', 'HEAD~1')\n"
+                  "out['none'] = run('.harness/bin/checkpoint', 'no change')", end="")
+    assert "Exit code 0" in report["ran"] and "checkpoint is stored" in report["a"]
+    assert "needs a scratch run" in report["none"]  # the scratch run was a step of project a
+    (_, a), (b,) = (project["steps"] for project in campaign.state["projects"])
+    assert a["scratch_runs"] == 1 and a["scratch_dollars"] == campaign.state["scratch_dollars"] > 0
+    assert b["scratch_runs"] == 0 and b["scratch_dollars"] == 0
 
 
 # A scripted agent whose first session runs ``first`` and whose resumed session runs ``then``. Each prints its own
