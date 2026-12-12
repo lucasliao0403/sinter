@@ -26,7 +26,7 @@ PRACTICE = re.compile(r"(?P<target>\w+)-(?P<gpu>.+?)-(?P<hash>[0-9a-f]{12})(?:-.
 def running(state: dict, now: float) -> bool:
     """Whether a campaign may be running: its sandbox has not ended, or, on a laptop, it is not stopped and it saved
     within the time of one session."""
-    if state["host"] != "laptop":
+    if hosts.of(state).sandbox:
         sandbox = hosts.find(state["id"])
         return sandbox is not None and sandbox.poll() is None
     return not state["stopped"] and now - state["saved_at"] < SESSION_S + GRACE_S

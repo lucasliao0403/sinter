@@ -42,17 +42,21 @@ def store_argument(text: str) -> str:
     return text if text.startswith("s3://") else str(folder(text))
 
 
+def host(args) -> hosts.Host:
+    """The host of the command's campaign loop: --host, or this machine for a command without it."""
+    return hosts.HOSTS[getattr(args, "host", None) or "laptop"]
+
+
 def on_modal(args) -> bool:
-    """Whether the GPU runs of the command run on Modal: with --modal, and on the Modal CPU host, which has no GPU,
-    for a target that has a GPU runtime."""
-    return bool(args.modal or getattr(args, "host", None) == "modal-cpu" and args.target
-                and runtime.exists(args.target))
+    """Whether the GPU runs of the command run on Modal: with --modal, and on a host without a GPU, such as the Modal
+    CPU host, for a target that has a GPU runtime."""
+    return bool(args.modal or host(args).without_gpu and args.target and runtime.exists(args.target))
 
 
 def store_of(args) -> str:
     """The store of the command: --store, or the one that ``HARNESS_STORE`` names, or else the folder ``store`` in the
     machine's folder (``harness.machine``). A run on Modal, or in a Modal sandbox, needs a store that it reaches."""
-    remote = on_modal(args) or getattr(args, "host", None) == "modal-cpu"
+    remote = on_modal(args) or host(args).sandbox
     return args.store or store_uri(None if remote else machine.default_store())
 
 
@@ -254,13 +258,13 @@ def status(args) -> None:
     print(f"{'stopped: ' + state['stopped'] if state['stopped'] else 'not stopped'}; saved {state['saved']}")
     if pending_stop(store, state):
         print("A stop is requested: the session in progress ends, then the final measurement runs.")
-    if state["host"] == "modal-cpu":
+    if hosts.of(state).sandbox:
         sandbox = hosts.find(state["id"])
         code = sandbox and sandbox.poll()
         print("sandbox: " + ("none" if sandbox is None else "running" if code is None else f"ended with code {code}"))
         if not state["stopped"] and (sandbox is None or code is not None):
             print("The campaign is not running and has no stop reason. Continue it with: "
-                  f"sinter campaign --host modal-cpu --resume {state['id']}")
+                  f"sinter campaign --host {state['host']} --resume {state['id']}")
     print(f"attempts: {counts}; evaluations in a row with no kept change: {state['streak']} of "
           f"{caps['max_failures_in_a_row']}")
     print("; ".join(report.long_summary(state)))
@@ -279,7 +283,7 @@ def report_command(args) -> None:
 
 
 def smoke_command(args) -> None:
-    if args.host != "laptop":
+    if host(args).sandbox:
         confirm(None, args.yes, "the loop and the agent run in it")
     ok, text = smoke.run(args.host, args.store, args.model, projects=args.projects)
     print(text)
@@ -296,9 +300,9 @@ def stop(args) -> None:
 def request_stop(args) -> None:
     """Leaves a stop request in the store, where the campaign loop reads it, on this machine or in a sandbox."""
     state = stored_state(args, args.campaign)
-    if state["host"] == "modal-cpu" and ((sandbox := hosts.find(state["id"])) is None or sandbox.poll() is not None):
+    if hosts.of(state).sandbox and ((sandbox := hosts.find(state["id"])) is None or sandbox.poll() is not None):
         raise SystemExit("No sandbox of this campaign is running, so no loop would read the request. Continue it with "
-                         f"a GPU cap below its spend to get the final measurement: sinter campaign --host modal-cpu "
+                         f"a GPU cap below its spend to get the final measurement: sinter campaign --host {state['host']} "
                          f"--resume {state['id']} --gpu-dollars <dollars>")
     request = {"id": new_id(), "created": time.time()}
     open_store(store_of(args)).put(keys.stop(state["id"]), json.dumps(request).encode())
@@ -369,7 +373,7 @@ def start_on_host(args) -> None:
     # The person was asked here; the sandbox has no terminal. The stored state holds the rest of the command.
     passed = ["--yes", "--store", store_of(args)] + (["--modal"] if on_modal(args) else []) \
         + (["--max-sessions", str(args.max_sessions)] if args.max_sessions is not None else [])
-    sandbox = hosts.HOSTS[args.host](state["id"], passed, state["caps"]["hours"], state["target"])
+    sandbox = host(args).start(state["id"], passed, state["caps"]["hours"], state["target"])
     print(f"campaign {state['id']} runs in the sandbox {sandbox}. This machine can go offline.")
     print(f"sinter status --campaign {state['id']}\nsinter stop --campaign {state['id']}")
 
@@ -378,7 +382,7 @@ def campaign(args) -> None:
     if (args.resume or args.folder) and (args.option or args.workload or args.start_from):
         raise SystemExit("A campaign keeps the options, the workload and the code it started with: --option, "
                          "--workload and --start-from go only with a new campaign.")
-    if args.host != "laptop":
+    if host(args).sandbox:
         return start_on_host(args)
     if args.resume:
         state = stored_state(args, args.resume)

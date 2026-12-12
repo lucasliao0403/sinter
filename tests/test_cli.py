@@ -4,6 +4,7 @@ import os
 import re
 import runpy
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,14 @@ from harness.cases import dumps
 from harness.cli import main
 from harness.runners import ModalRunner
 from harness.store import LocalStore
+
+
+def starts(monkeypatch) -> list[tuple]:
+    """The arguments of each start of the Modal CPU host, which starts no sandbox."""
+    started = []
+    monkeypatch.setitem(hosts.HOSTS, "modal-cpu", replace(hosts.HOSTS["modal-cpu"],
+                                                          start=lambda *arguments: started.append(arguments) or "sb-1"))
+    return started
 
 
 class Terminal(io.StringIO):
@@ -77,8 +86,7 @@ def test_originals_and_submit_of_a_workload_run_its_cases_and_weigh_its_kinds(tm
 
 
 def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tmp_path, capsys, monkeypatch):
-    started = []
-    monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
+    started = starts(monkeypatch)
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
     monkeypatch.setattr(hosts, "find", lambda campaign_id: None)
     asked = at_a_terminal(monkeypatch, "y")  # the CPU sandbox is paid: the command asks once, the sandbox never
@@ -124,8 +132,7 @@ def test_a_campaign_on_another_host_is_put_in_the_store_and_continued_from_it(tm
 
 def test_stop_finish_ends_a_campaign_with_its_final_measurement_on_this_machine_and_on_a_host(tmp_path, capsys,
                                                                                                monkeypatch):
-    started, finished = [], []
-    monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
+    started, finished = starts(monkeypatch), []
     monkeypatch.setattr("harness.cli.CAMPAIGNS", tmp_path / "campaigns")
     monkeypatch.setattr("harness.cli.Campaign.finish", lambda self: finished.append(self.state["id"]))
     monkeypatch.setattr(hosts, "stop", lambda campaign_id: pytest.fail("the sandbox was ended"))
@@ -316,8 +323,7 @@ def test_on_this_machine_a_gpu_target_needs_its_setup_and_its_gpus(tmp_path, mon
 
 
 def test_the_modal_cpu_host_runs_a_gpu_target_on_modal_and_a_fake_target_in_itself(tmp_path, monkeypatch):
-    started = []
-    monkeypatch.setitem(hosts.HOSTS, "modal-cpu", lambda *arguments: started.append(arguments) or "sb-1")
+    started = starts(monkeypatch)
     caps = ["--gpu-dollars", "1", "--agent-dollars", "1", "--hours", "1", "--max-failures-in-a-row", "1"]
     store = ["--store", str(tmp_path / "store"), "--yes"]
     main(["campaign", "--host", "modal-cpu", "--target", "fake", *store, *caps, "--max-sessions", "0"])
