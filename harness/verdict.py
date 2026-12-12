@@ -16,6 +16,7 @@ A decision holds nothing about a single hidden output, so the agent may see all 
 import math
 from dataclasses import dataclass
 from statistics import NormalDist
+from typing import Required, TypedDict
 
 import numpy as np
 
@@ -53,13 +54,54 @@ class Rule:
     drift: float = 0.004
 
 
+class KindRow(TypedDict, total=False):
+    """The runs of one hidden kind, as the verdict counts them. A row is a plain dict, as records store it.
+
+    kind, size                 the kind and the parameters of its cases (``size_of``)
+    best_s, candidate_s        the geometric means of the runs of each arm
+    best_runs, candidate_runs  the seconds of each run, in the order of the runs
+    processes                  the pair of processes of each candidate run; one pair without it
+    best_processes             in one arm, the process of each stored run of the best (``stored``)
+    share                      the share of the kind in the workload (``weights``); 1 without it
+    pair_s, warm_s             what one more timing of the kind costs, and its warm-up (``plan``)
+    """
+
+    kind: Required[str]
+    best_runs: Required[list[float]]
+    candidate_runs: Required[list[float]]
+    size: str
+    best_s: float
+    candidate_s: float
+    processes: list
+    best_processes: list
+    share: float
+    pair_s: float
+    warm_s: float
+
+
+class SpeedRow(KindRow, total=False):
+    """A row of ``speed``: the change of the kind as the verdict counts it ("faster"), and its uncertainty."""
+
+    faster: float
+    uncertainty: float
+
+
+class HiddenRow(KindRow, total=False):
+    """A row of ``hidden_report``, for a person: whether the hidden outputs of the kind are correct ("same"), their
+    largest "worst" difference, and with step limits the rule that passed the last of them ("rule")."""
+
+    same: bool
+    worst: float
+    rule: str | None
+
+
 def geomean(values: list[float], weights: np.ndarray | None = None) -> float:
     """The geometric mean of ``values``; with ``weights``, which sum to 1, the weighted one."""
     logs = np.log(values)
     return float(np.exp(np.mean(logs) if weights is None else np.dot(weights, logs)))
 
 
-def stored(row: dict) -> bool:
+def stored(row: KindRow) -> bool:
     """Whether the best's runs of a kind were timed apart from the candidate's, earlier and in processes of their own
     ("best_processes" of the row): a test in one arm. Else each candidate run has a run of the best next to it."""
     return "best_processes" in row
@@ -70,12 +112,12 @@ def grouped(logs: np.ndarray, index: list) -> list[np.ndarray]:
     return [logs[index == process] for process in dict.fromkeys(index.tolist())]
 
 
-def best_parts(row: dict) -> list[np.ndarray]:
+def best_parts(row: KindRow) -> list[np.ndarray]:
     """The logs of the stored runs of the best of one kind, by the process that ran them."""
     return grouped(np.log(np.array(row["best_runs"])), row["best_processes"])
 
 
-def processes(row: dict) -> list[np.ndarray]:
+def processes(row: KindRow) -> list[np.ndarray]:
     """The logs of the time ratios of the runs of one kind, by the pair of processes that ran them ("processes" of the
     row, one number per run; one pair without it): each candidate run against the best run next to it, or in one arm
     against the mean of the stored runs of the best, each of their processes counting the same."""
@@ -87,7 +129,7 @@ def processes(row: dict) -> list[np.ndarray]:
     return grouped(logs, row.get("processes"))
 
 
-def change(row: dict) -> float:
+def change(row: KindRow) -> float:
     """The log of the time ratio of one kind: the mean over its pairs of processes of the mean of their runs. Each pair
     counts the same, however many runs it made: a process can be faster or slower on a kind for as long as it runs."""
     return float(np.mean([logs.mean() for logs in processes(row)]))
@@ -106,37 +148,37 @@ def across(parts: list[np.ndarray]) -> float:
     return float(np.var([logs.mean() for logs in parts], ddof=1) / len(parts))
 
 
-def variance(row: dict) -> float:
+def variance(row: KindRow) -> float:
     """The variance of ``change`` from the spread of the runs inside each pair of processes, and in one arm inside
     each process of the stored runs of the best."""
     return inside(processes(row)) + (inside(best_parts(row)) if stored(row) else 0.0)
 
 
-def between(row: dict) -> float:
+def between(row: KindRow) -> float:
     """The variance of ``change`` from the spread between its pairs of processes, and in one arm between the
     processes of the stored runs of the best; with one of each, ``variance``."""
     return across(processes(row)) + (across(best_parts(row)) if stored(row) else 0.0)
 
 
-def allowance(kinds: list[dict], rule: Rule) -> float:
+def allowance(kinds: list[KindRow], rule: Rule) -> float:
     """The variance that a drift of the machine adds to the mean change when the times of the best are stored."""
     return rule.drift ** 2 if any(stored(row) for row in kinds) else 0.0
 
 
-def weights(kinds: list[dict], left: float = 0.0) -> np.ndarray:
+def weights(kinds: list[KindRow], left: float = 0.0) -> np.ndarray:
     """The weight of each kind in the mean: its "share", or 1 for a row with none, over the sum of the weights with
     ``left``, the weight of the kinds that have not run yet."""
     raw = np.array([float(row.get("share", 1.0)) for row in kinds])
     return raw / (raw.sum() + left)
 
 
-def with_shares(kinds: list[dict], shares: dict[str, float] | None) -> list[dict]:
+def with_shares(kinds: list[KindRow], shares: dict[str, float] | None) -> list[KindRow]:
     """``kinds`` with the "share" of each kind from ``shares``, the shares of the workload of a job; unchanged when it
     has none, so that each kind counts the same."""
     return [row | {"share": shares[row["kind"]]} for row in kinds] if shares else kinds
 
 
-def spread(kinds: list[dict], left: float = 0.0) -> float:
+def spread(kinds: list[KindRow], left: float = 0.0) -> float:
     """The variance of the weighted mean change (see ``weights``): from the runs inside each pair of processes, or
     from the differences between the pairs when they differ more, as they do when a process is faster or slower on a
     kind for as long as it runs. Inside one pair of processes, more runs do not make such a difference smaller."""
@@ -145,12 +187,12 @@ def spread(kinds: list[dict], left: float = 0.0) -> float:
                float(np.dot(squares, [between(row) for row in kinds])))
 
 
-def mean_change(kinds: list[dict], left: float = 0.0) -> float:
+def mean_change(kinds: list[KindRow], left: float = 0.0) -> float:
     """The weighted mean of the log of the time ratio over the kinds."""
     return float(np.dot(weights(kinds, left), [change(row) for row in kinds]))
 
 
-def pool(kinds: list[dict], earlier: list[dict]) -> list[dict]:
+def pool(kinds: list[KindRow], earlier: list[dict]) -> list[KindRow]:
     """``kinds`` with the runs of earlier tests of the same files against the same best added to the kind of the same
     name. Each pair of processes of an earlier test is a pair of its own. ``earlier`` holds "test", the id of each
     earlier test, and "kinds", its own rows. In one arm the earlier tests compared with the same stored runs of the
@@ -183,7 +225,7 @@ def look_z(rule: Rule, look: int) -> float:
     return normal.inv_cdf(1 - normal.cdf(-rule.noise_z) / (look * (look + 1)))
 
 
-def freedom(kinds: list[dict], left: float = 0.0) -> float:
+def freedom(kinds: list[KindRow], left: float = 0.0) -> float:
     """The degrees of freedom of ``spread`` (Welch and Satterthwaite), for kinds whose runs spread alike: the variance
     of the weighted mean is a sum of estimated variances, each from the runs of one pair of processes less one, or
     from the pairs of a kind less one when the spread between the pairs is the larger; in one arm the stored runs of
@@ -231,7 +273,7 @@ def t_quantile(chance: float, free: float) -> float:
     return (low + high) / 2
 
 
-def scale(kinds: list[dict], rule: Rule, look: int) -> float:
+def scale(kinds: list[KindRow], rule: Rule, look: int) -> float:
     """How much more than ``look_z`` the gain must be when the shares of the kinds leave the spread fewer degrees of
     freedom than equal shares would (``freedom``): the quantile of the t distribution at the chance of the look, with
     the degrees of freedom of the shares, over the one with equal shares. With a few runs of each kind, a mean with most
@@ -252,21 +294,21 @@ def needed(variance: float, rule: Rule, look: int = 1, times: float = 1.0) -> tu
     return float(1 - np.exp(-uncertainty)), float(max(rule.min_effect, bar))
 
 
-def pair_seconds(row: dict) -> float:
+def pair_seconds(row: KindRow) -> float:
     """What one more timing of a kind in the arms of the test costs: measured by the test in "pair_s", or the times
     of its outputs."""
     return row.get("pair_s") or float(np.mean(row["candidate_runs"]) + (0.0 if stored(row) else
                                                                         np.mean(row["best_runs"])))
 
 
-def run_spread(row: dict) -> float:
+def run_spread(row: KindRow) -> float:
     """The standard deviation of one run of a kind inside a pair of processes."""
     parts = processes(row)
     free = sum(len(logs) - 1 for logs in parts)
     return float(np.sqrt(sum(np.sum((logs - logs.mean()) ** 2) for logs in parts) / free)) if free else 0.0
 
 
-def plan(kinds: list[dict], seconds: float) -> list[int]:
+def plan(kinds: list[KindRow], seconds: float) -> list[int]:
     """How many times a fresh pair of processes times each kind within ``seconds``, where the runs cut the uncertainty
     of the weighted mean most for their time: in proportion to w_k s_k / sqrt(c_k), with w_k the weight of kind k
     (``weights``), s_k the spread of its runs (``run_spread``) and c_k the cost of one run in both arms
@@ -290,7 +332,7 @@ def plan(kinds: list[dict], seconds: float) -> list[int]:
     return [int(count) for count in runs(low)[0]]
 
 
-def projected(kinds: list[dict], runs: list[int], left: float = 0.0) -> float:
+def projected(kinds: list[KindRow], runs: list[int], left: float = 0.0) -> float:
     """The variance of the weighted mean change from the runs inside the pairs of processes, once a fresh pair has
     timed each kind ``runs`` times."""
     total = 0.0
@@ -303,7 +345,7 @@ def projected(kinds: list[dict], runs: list[int], left: float = 0.0) -> float:
     return total
 
 
-def judge(kinds: list[dict], look: int, seconds: float, rule: Rule, last: int | None = None) -> dict:
+def judge(kinds: list[KindRow], look: int, seconds: float, rule: Rule, last: int | None = None) -> dict:
     """The outcome of the look-th look at the gain: "kept", "out of reach", or "undecided" with "runs", how many times a
     fresh pair of processes is to time each kind within ``seconds`` before the next look. The last look is ``last``,
     look ``rule.looks`` by default."""
@@ -328,7 +370,7 @@ def judge(kinds: list[dict], look: int, seconds: float, rule: Rule, last: int | 
     return made | {"outcome": "undecided", "runs": runs}
 
 
-def plainly_slower(row: dict, rule: Rule) -> bool:
+def plainly_slower(row: KindRow, rule: Rule) -> bool:
     """Whether a kind is slower than the rule allows by more than its noise explains: its change, less noise_z times
     its uncertainty, is still past the limit. One slow run of a noisy kind does not reject a change."""
     return float(1 - np.exp(change(row) - rule.noise_z * np.sqrt(variance(row)))) < -rule.worst_kind
@@ -341,7 +383,7 @@ def first_gains(parts: list[np.ndarray]) -> list[tuple[float, float]]:
             for logs in parts if len(logs) > 1]
 
 
-def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
+def repeat_gain(kinds: list[KindRow], rule: Rule) -> tuple[float, float]:
     """How much more the candidate gains on the later runs of a hidden case than on its first, on average over the
     kinds and their pairs of processes, and the most that noise explains: noise_z times the uncertainty, and at least
     min_effect. A gain that holds only from the second run of a process on comes from an earlier run of the same
@@ -362,16 +404,16 @@ def repeat_gain(kinds: list[dict], rule: Rule) -> tuple[float, float]:
     return float(np.mean(differences)), max(rule.min_effect, rule.noise_z * uncertainty)
 
 
-def speed(kinds: list[dict], rule: Rule, look: int = 1) -> dict:
+def speed(kinds: list[KindRow], rule: Rule, look: int = 1) -> dict:
     """``kinds`` has one row per kind of input: kind, size, best_s, candidate_s, best_runs and candidate_runs, and
     share. In two arms the runs of the best and the candidate are in pairs, in the order in which they ran; in one
     arm (``stored``) the best's runs are stored times, by process in ``best_processes``. Each kind counts by its share
-    (``weights``). ``look`` is the look of the test at its gain that these runs make."""
+    (``weights``). ``look`` is the look of the test at its gain that these runs make. Its "kinds" are new rows
+    (``SpeedRow``)."""
     if not kinds:
         return {"kinds": [], "faster": False, "reasons": ["no timed output"]}
-    for row in kinds:
-        row["faster"] = float(1 - np.exp(change(row)))
-        row["uncertainty"] = float(1 - np.exp(-np.sqrt(variance(row))))
+    kinds = [row | {"faster": float(1 - np.exp(change(row))), "uncertainty": float(1 - np.exp(-np.sqrt(variance(row))))}
+             for row in kinds]
     # The weighted geometric mean of the times, so that a large request counts by its share and not by its time.
     share = weights(kinds)
     best, candidate = (geomean([row[key] for row in kinds], share) for key in ("best_s", "candidate_s"))
@@ -427,7 +469,8 @@ def timed(seconds: list[float]) -> float:
     return float(np.mean(seconds[1:] or seconds))
 
 
-def early_stop(kinds: list[dict], left: float, rule: Rule, seconds: float | None = None, first: int = 1) -> str | None:
+def early_stop(kinds: list[KindRow], left: float, rule: Rule, seconds: float | None = None,
+               first: int = 1) -> str | None:
     """Why a candidate can no longer be faster by the rule, while kinds of weight ``left`` have not run (the sum of
     their shares, or their count when the rows have no share). None while it can.
 
@@ -503,7 +546,7 @@ def stored_times(result: dict) -> dict | None:
     return result.get("job", {}).get("best_times")
 
 
-def with_stored(rows: list[dict], times: dict | None) -> list[dict]:
+def with_stored(rows: list[KindRow], times: dict | None) -> list[KindRow]:
     """``rows`` with the stored runs of the best of their kind from ``times``; unchanged without them."""
     return [row | times["kinds"][row["kind"]] for row in rows] if times else rows
 
@@ -549,7 +592,7 @@ def practice_report(result: dict, limits: Limits, arm: str = "candidate") -> lis
     return list(rows.values())
 
 
-def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[dict]:
+def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[HiddenRow]:
     """One row per kind for a person: whether the hidden output is correct, by which rule, and the times. Not for the
     agent. In one arm the runs of the best are its stored runs."""
     cases = {case["id"]: case for case in result["cases"]}
@@ -682,7 +725,7 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
     return decision
 
 
-def kind_table(rows: list[dict]) -> str:
+def kind_table(rows: list[SpeedRow] | list[HiddenRow]) -> str:
     """The time of each kind before and after: the geometric means of its runs. With the rows of ``speed`` it shows
     the change of each kind as the verdict counts it, each pair of processes the same, and its uncertainty. With the rows of hidden_report, it shows the output check, and the
     rule that passed it with step limits."""
