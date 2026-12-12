@@ -466,39 +466,6 @@ class Campaign:
         return ("# The last handoff\n\nThe note that the last session left for you. Read it before you choose what to "
                 f"do, and do not check again what it says did not work.{older}\n\n" + handoff_text(kept[-1]))
 
-    def plan(self) -> str:
-        """The section of the briefing on the current list of directions, with what happened to each since."""
-        lists = self.state.get("strategies", [])
-        if not lists:
-            return ""
-        listed = lists[-1]
-        text = self.store.get(keys.strategy(self.state["id"], listed["n"])).decode().strip()
-        mine = [record for record in attempts(self.store, self.state["target"])
-                if record.get("campaign") == self.state["id"]]
-        return (f"# Directions\n\nSession {listed['session']} wrote this ranked list of directions (list "
-                f"{listed['n']}). Choose a direction from it, or one of your own. When you work on one, run "
-                "`.harness/bin/direction <number>` before your test, so that the list shows how it ended. Any session "
-                f"can store a new list: write it to `{strategy.FILE}` and run `.harness/bin/directions`. "
-                f"`.harness/bin/kb strategy` shows the earlier lists.\n\n{text}\n\nThe attempts since, by "
-                f"direction:\n{strategy.progress(listed, mine, self.state.get('projects', []))}")
-
-    def earlier_lists(self) -> str:
-        """The lists of earlier strategy sessions for a strategy session: what happened to each direction, and the
-        whole of the latest list."""
-        lists = self.state.get("strategies", [])
-        if not lists:
-            return ""
-        mine = [record for record in attempts(self.store, self.state["target"])
-                if record.get("campaign") == self.state["id"]]
-        parts = ["# Earlier lists\n\nThe strategy sessions of this campaign wrote these lists before. Revise them: "
-                 "use what the attempts since have shown, drop or change the directions that failed, and add new "
-                 "ones. Do not write the same list again. `.harness/bin/kb strategy <list>` shows a whole list."]
-        projects = self.state.get("projects", [])
-        parts += [f"List {listed['n']}, from session {listed['session']}:\n"
-                  f"{strategy.progress(listed, mine, projects)}" for listed in lists]
-        latest = self.store.get(keys.strategy(self.state["id"], lists[-1]["n"])).decode().strip()
-        return "\n\n".join(parts + [f"The whole of list {lists[-1]['n']}:\n\n{latest}"])
-
     # Projects: one large change that runs for many sessions (``harness.projects``).
 
     def start_project(self, arguments: list[str]) -> tuple[str, int]:
@@ -892,13 +859,15 @@ class Campaign:
         # The session ends at the latest after SESSION_S, or GRACE_S after the time of the campaign is used.
         session_s = min(SESSION_S, max(0.0, self.state["caps"]["hours"] * 3600 - self.budget.seconds()) + GRACE_S)
         if self.current.strategy:
+            earlier = [self.handoffs(), strategy.earlier_lists(self.state, self.store)]
             page = strategy_briefing(self.state, records, self.profile_text(), self.limits, self.rule,
-                                     "\n\n".join(filter(None, [self.handoffs(), self.earlier_lists()])), session_s)
+                                     "\n\n".join(filter(None, earlier)), session_s)
         else:
             files = self.projects.begin_step(self.current)
-            plan = "\n\n".join(filter(None, [self.handoffs(), self.plan(), self.projects.plan(files)]))
-            page = briefing(self.state, records, self.profile_text(), self.limits, self.rule, plan,
-                            warm=self.runner.warm, shared=self.runner.shared, session_s=session_s)
+            plan = [self.handoffs(), strategy.plan(self.state, self.store), self.projects.plan(files)]
+            page = briefing(self.state, records, self.profile_text(), self.limits, self.rule,
+                            "\n\n".join(filter(None, plan)), warm=self.runner.warm, shared=self.runner.shared,
+                            session_s=session_s)
         log = self.folder / "sessions" / f"{self.state['sessions'] + 1:03d}.json"
         log.parent.mkdir(exist_ok=True)
         log.with_suffix(".briefing.md").write_text(page)

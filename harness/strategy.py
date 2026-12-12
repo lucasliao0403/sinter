@@ -8,7 +8,8 @@ attempt that works on a direction names it as ``<list>.<direction>``, for exampl
 import re
 from collections import Counter
 
-from harness.records import all_correct, gain
+from harness import keys
+from harness.records import all_correct, attempts, gain
 
 FILE = "directions.md"
 FIELDS = ("What", "Where the time is", "Expected gain", "Why not done yet", "Risk", "Sessions")
@@ -48,6 +49,40 @@ def entry(number: int, session: int, text: str) -> dict:
     """What the state of the campaign holds of one list."""
     return {"n": number, "session": session,
             "directions": [{"n": direction["n"], "title": direction["title"]} for direction in parse(text)]}
+
+
+def plan(state: dict, store) -> str:
+    """The section of the briefing on the current list of directions of a campaign, with what happened to each
+    since."""
+    lists = state.get("strategies", [])
+    if not lists:
+        return ""
+    listed = lists[-1]
+    text = store.get(keys.strategy(state["id"], listed["n"])).decode().strip()
+    mine = [record for record in attempts(store, state["target"]) if record.get("campaign") == state["id"]]
+    return (f"# Directions\n\nSession {listed['session']} wrote this ranked list of directions (list "
+            f"{listed['n']}). Choose a direction from it, or one of your own. When you work on one, run "
+            "`.harness/bin/direction <number>` before your test, so that the list shows how it ended. Any session "
+            f"can store a new list: write it to `{FILE}` and run `.harness/bin/directions`. "
+            f"`.harness/bin/kb strategy` shows the earlier lists.\n\n{text}\n\nThe attempts since, by "
+            f"direction:\n{progress(listed, mine, state.get('projects', []))}")
+
+
+def earlier_lists(state: dict, store) -> str:
+    """The lists of earlier strategy sessions of a campaign for a strategy session: what happened to each direction,
+    and the whole of the latest list."""
+    lists = state.get("strategies", [])
+    if not lists:
+        return ""
+    mine = [record for record in attempts(store, state["target"]) if record.get("campaign") == state["id"]]
+    parts = ["# Earlier lists\n\nThe strategy sessions of this campaign wrote these lists before. Revise them: "
+             "use what the attempts since have shown, drop or change the directions that failed, and add new "
+             "ones. Do not write the same list again. `.harness/bin/kb strategy <list>` shows a whole list."]
+    projects = state.get("projects", [])
+    parts += [f"List {listed['n']}, from session {listed['session']}:\n"
+              f"{progress(listed, mine, projects)}" for listed in lists]
+    latest = store.get(keys.strategy(state["id"], lists[-1]["n"])).decode().strip()
+    return "\n\n".join(parts + [f"The whole of list {lists[-1]['n']}:\n\n{latest}"])
 
 
 def outcome(record: dict) -> str:
