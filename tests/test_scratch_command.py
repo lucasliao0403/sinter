@@ -159,7 +159,7 @@ def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campa
     request = campaign.workspace / ".harness" / "requests" / "r1.json"
     request.write_text(json.dumps({"command": "scratch", "arguments": ["scratch/probe.py"]}))
     with machine.hold_gpus(turn=machine.Turn("test 1a2b", 600.0)):
-        waiter = threading.Thread(target=campaign.reply, args=(request,))
+        waiter = threading.Thread(target=campaign.server.reply, args=(request,))
         waiter.start()
         while not (answers / "r1.notice").exists():
             time.sleep(0.05)
@@ -198,7 +198,7 @@ def test_a_command_gets_an_answer_when_the_harness_exits(campaign, monkeypatch, 
     (campaign.workspace / "scratch" / "probe.py").write_text("print('ran')\n")
     request = campaign.workspace / ".harness" / "requests" / "r1.json"
     request.write_text(json.dumps({"command": "scratch", "arguments": ["scratch/probe.py"]}))
-    campaign.reply(request)
+    campaign.server.reply(request)
     answer = json.loads((campaign.workspace / ".harness" / "answers" / "r1.json").read_text())
     assert answer["code"] == 1 and answer["text"].endswith(
         "The harness failed: The user of the code under test cannot read scratch/probe.py.")

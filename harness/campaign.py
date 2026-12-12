@@ -11,7 +11,6 @@ import json
 import shutil
 import statistics
 import tempfile
-import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -24,13 +23,14 @@ from harness.adapter import load_target
 from harness.budget import STOPPING, Budget
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
-from harness.errors import ERROR_TAIL, LOG_TAIL, HarnessError, printed_failure
+from harness.errors import ERROR_TAIL, LOG_TAIL, printed_failure
 from harness.config import (AGENT_EFFORT, AGENT_MODEL, GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, ROUNDS,
                             SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES)
 from harness.machine import Turn
 from harness.evaluation import alternated, base_job, evaluation_job, limits, read_result, times_key
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
 from harness.records import all_correct, attempts, load_state, new_id, record_spend, write_attempt
+from harness.server import Server
 from harness.store import open_store
 from harness.texts import handoff_text, load_text, mode_text, single_steps, timings_text, wait_text
 from harness.verdict import (Rule, decide, hidden_report, kind_table, measured, memory, practice_report,
@@ -101,10 +101,7 @@ class Campaign:
         self.rule = Rule()
         self.current = Session()  # the session in progress
         self.budget = Budget(self.state, runner, self.stop_requested)
-        # Each command of the agent runs in a thread of its own. It holds the lock while it reads or changes the
-        # state and the workspace, and lets it go while it waits for a GPU run, so that other commands run then.
-        self.lock, self.local = threading.Lock(), threading.local()
-        self.answering = {}  # the thread that answers each request of the session, by the name of its file
+        self.server = Server(self.workspace / workspace.PRIVATE, self.answer, self.store)
         self.testing = set()  # the series of the tests in progress: their best and their tree
         self.worked = False  # whether a session of the agent has cost anything since this process started
         self.stop_seen = None  # when this process found a stop request in the store
@@ -179,32 +176,12 @@ class Campaign:
             stored |= {name: self.state[name] for name in self.SPEND if name in self.state}
             self.store.put(key, json.dumps(stored | {"seconds": self.budget.seconds()}, indent=1).encode())
 
-    @property
-    def notes(self) -> list[str]:
-        """The lines that the answer to the command of this thread starts with."""
-        return self.local.__dict__.setdefault("notes", [])
-
-    @property
-    def evaluated(self) -> str | None:
-        """The store prefix of the test that the command of this thread ran."""
-        return getattr(self.local, "evaluated", None)
-
-    @evaluated.setter
-    def evaluated(self, out: str | None) -> None:
-        self.local.evaluated = out
-
     @contextmanager
     def on_gpu(self):
-        """Around a GPU run: the command of this thread lets the lock go until the run ends."""
-        held = getattr(self.local, "held", False)
-        with self.budget.gpu_run():
-            if held:
-                self.lock.release()
-            try:
-                yield
-            finally:
-                if held:
-                    self.lock.acquire()
+        """Around a GPU run: it counts as one in progress, and the command of this thread lets the lock go until the
+        run ends."""
+        with self.budget.gpu_run(), self.server.released():
+            yield
 
     @property
     def one_arm(self) -> bool:
@@ -221,12 +198,8 @@ class Campaign:
         """Tells the command of this thread at once that its GPU run waits, and for what: the client prints the
         notice of its request when it appears."""
         text = wait_text(busy, self.runner.gpu, time.time())
-        if (request := getattr(self.local, "request", None)) is None:  # a run of the harness, between sessions
-            return print(text, flush=True)
-        notice = self.workspace / workspace.PRIVATE / "answers" / f"{request}.notice"
-        draft = notice.with_suffix(".notice.tmp")
-        draft.write_text((notice.read_text() if notice.exists() else "") + text + "\n")
-        draft.rename(notice)
+        if not self.server.notice(text):  # a run of the harness, between sessions
+            print(text, flush=True)
 
     def paid(self, *jobs: dict, turn: Turn | None = None) -> dict:
         """Runs jobs in one run and adds its cost to the campaign. Each job names the campaign, so its result does
@@ -277,8 +250,8 @@ class Campaign:
         run = self.paid(evaluation_job(self.state["target"], self.runner.gpu, out, best, candidate, self.option,
                                        self.workload, **fields, **times),
                         turn=self.turn(f"{kind} {test}", verdicts))
-        self.evaluated = out
-        self.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
+        self.server.evaluated = out
+        self.server.notes.append(f"Test {test}. `.harness/bin/kb test {test}` shows this answer again.")
         return test, out, read_result(self.runner.store, out), run
 
     def failure(self, out: str, arm: dict) -> str:
@@ -1030,41 +1003,6 @@ class Campaign:
                 return self.directions()
         return "Unknown command.", 1
 
-    def serve(self) -> None:
-        """Starts to answer each request that the agent's commands have left in the workspace, each in a thread of its
-        own, so that a command does not wait for the GPU run of another."""
-        for path in sorted((self.workspace / workspace.PRIVATE / "requests").glob("*.json")):
-            if path.name not in self.answering:
-                self.answering[path.name] = threading.Thread(target=self.reply, args=(path,), daemon=True)
-                self.answering[path.name].start()
-
-    def served(self) -> None:
-        """Waits until every command that has started has its answer."""
-        for thread in list(self.answering.values()):
-            thread.join()
-
-    def reply(self, path: Path) -> None:
-        """Answers one request."""
-        home = self.workspace / workspace.PRIVATE
-        with self.lock:
-            self.local.held, self.local.notes, self.local.request, self.evaluated = True, [], path.stem, None
-            try:
-                text, code = self.answer(json.loads(path.read_text()))
-            except (HarnessError, SystemExit) as error:  # a failure with a message for the user
-                text, code = f"The harness failed: {error}", 1
-            except Exception as error:  # the agent gets an answer in every case, so its command never hangs
-                text, code = f"The harness failed: {error!r}", 1
-            finally:
-                self.local.held = False
-            text = "\n".join(self.notes + [text])
-            if self.evaluated:
-                with printed_failure(f"store the answer of {self.evaluated}"):
-                    self.store.put(keys.answer(self.evaluated), text.encode())
-            draft = home / "answers" / f"{path.stem}.tmp"
-            draft.write_text(json.dumps({"text": text, "code": code}))
-            draft.rename(draft.with_suffix(".json"))
-            path.unlink()
-
     # The loop.
 
     def session(self, model: str | None = None, arguments: list[str] | None = None, effort: str | None = None) -> dict:
@@ -1072,7 +1010,7 @@ class Campaign:
         workspace.reset(self.workspace, self.state["best"])
         self.current = Session(strategy=bool(self.state.get("strategy_due")))
         agent.install_commands(self.workspace)  # a campaign that continues gets the commands as they are now
-        self.answering = {}
+        self.server.answering = {}
         self.start_step()
         shutil.rmtree(self.workspace / workspace.PRIVATE / "scratch", ignore_errors=True)
         (self.workspace / strategy.FILE).unlink(missing_ok=True)  # git ignores it, so a reset leaves it
@@ -1159,14 +1097,14 @@ class Campaign:
         while process.poll() is None and time.time() < deadline:
             if self.stop_requested():
                 deadline = min(deadline, self.stop_seen + GRACE_S)
-            self.serve()
+            self.server.serve()
             time.sleep(0.05)
         ended = process.poll() is None
         if ended:
             process.terminate()
             process.wait()
-        self.serve()
-        self.served()
+        self.server.serve()
+        self.server.served()
         return ended
 
     def nudge(self, report: dict, deadline: float) -> str:
