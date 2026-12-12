@@ -180,9 +180,9 @@ def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campa
 
 
 def test_the_expected_time_of_a_test_is_the_median_of_the_tests_of_its_campaign(campaign):
-    campaign.earlier = [{"verdict": "kept", "seconds": 100.0}, {"verdict": "rejected", "seconds": 300.0},
-                        {"verdict": "checkpoint", "seconds": 40.0}, {"verdict": "unfinished", "seconds": 0.0}]
-    campaign.records = [{"verdict": "rejected", "seconds": 250.0}]
+    campaign.current.earlier = [{"verdict": "kept", "seconds": 100.0}, {"verdict": "rejected", "seconds": 300.0},
+                                {"verdict": "checkpoint", "seconds": 40.0}, {"verdict": "unfinished", "seconds": 0.0}]
+    campaign.current.records = [{"verdict": "rejected", "seconds": 250.0}]
     assert campaign.turn("test 1", ("kept", "rejected")).expected_s == 250.0
     assert campaign.turn("checkpoint 2", ("checkpoint",)).expected_s == 40.0
     assert campaign.turn("scratch run 1").expected_s is None

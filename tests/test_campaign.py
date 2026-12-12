@@ -94,7 +94,7 @@ def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     assert "One profiled output of your commit, next to the profile of the best from the start of the session: kind " \
            "1, 96x96" in report["tested"]
     assert "stage step" in report["tested"] and "kb profile" in report["tested"]
-    assert "No kind 9" in report["unknown"] and campaign.tests == 1
+    assert "No kind 9" in report["unknown"] and campaign.current.tests == 1
     assert "Nothing to test. The files are the same as the current best." in report["again"]
     assert "fakemodel.py" in report["diff"] and "Give your hypothesis" in report["no_hypothesis"]
     assert state["best"] == workspace.head(campaign.workspace) != state["base"]
@@ -839,7 +839,7 @@ def test_a_project_step_of_scratch_runs_only_ends_with_a_checkpoint(campaign, tm
     assert "needs a scratch run" in first["none"] and "Exit code 0" in first["ran"]
     assert "stored, with no change of the code and no test: step 1 of 15" in first["end"]
     (project,) = campaign.state["projects"]
-    assert project["misses"] == 0 and project["steps"][0]["outcome"] == "checkpoint" and campaign.tests == 0
+    assert project["misses"] == 0 and project["steps"][0]["outcome"] == "checkpoint" and campaign.current.tests == 0
     second = step(campaign, tmp_path, 2)
     assert "step 2 of 15" in second["end"] and project["misses"] == 0
     page = (campaign.folder / "sessions" / "002.briefing.md").read_text()
@@ -1057,7 +1057,7 @@ def test_a_test_in_one_arm_that_cannot_time_the_best_says_so_and_runs_nothing(ca
     report = scripted(campaign, tmp_path, f"edit({FAST[0]!r}, {FAST[1]!r})\n"
                       "out['tested'] = run('.harness/bin/test', '1', 'compute each row once')")
     assert report["tested"].startswith("The harness could not time the current best, which a test compares with: "
-                                       "no GPU left.") and campaign.tests == 0
+                                       "no GPU left.") and campaign.current.tests == 0
     assert campaign.state["best"] == campaign.state["base"]
 
 
