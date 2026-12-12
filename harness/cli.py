@@ -199,7 +199,7 @@ def calibrate(args) -> None:
     if args.write_steps and key not in known:
         raise SystemExit(f"--write-steps keeps the tight limits of {key}, and {path} has none. Use --write.")
     made = calibration.report(results, tight=Limits.of(known[key]) if args.write_steps else None,
-                              floor=load_target(args.target).floor)
+                              floor=load_target(args.target, option).floor)
     print(calibration.table(made))
     steps = made["steps"]["limits"] if made["steps"] and made["steps"]["separable"] else None
     if args.write:

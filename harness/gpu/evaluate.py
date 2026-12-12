@@ -176,18 +176,18 @@ def to_npy(array: np.ndarray) -> bytes:
 
 
 @cache
-def adapter(name: str) -> Target:
-    """The adapter of a target, not loaded: it compares the outputs and makes their files."""
-    return load_target(name)
+def adapter(name: str, option: str = "") -> Target:
+    """The adapter of a target with ``option``, not loaded: it compares the outputs and makes their files."""
+    return load_target(name, option)
 
 
 def difference(job: dict, made: np.ndarray, original: np.ndarray) -> dict[str, float]:
-    return adapter(job["target"]).difference(made, original)
+    return adapter(job["target"], job.get("option", "")).difference(made, original)
 
 
 def output_key(job: dict, arm: str, case: Case, output: np.ndarray) -> tuple[str, bytes]:
     """The store key and the bytes of the file of an output that a person can look at."""
-    suffix, data = adapter(job["target"]).output_file(output)
+    suffix, data = adapter(job["target"], job.get("option", "")).output_file(output)
     return f"{job['out']}/images/{arm}/{case.id}.{suffix}", data
 
 

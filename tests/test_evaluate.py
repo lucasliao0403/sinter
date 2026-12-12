@@ -370,3 +370,15 @@ def test_a_job_whose_host_cannot_be_read_records_none(store, tmp_path, nvidia_sm
             tmp_path / "on-gpu")
     made = json.loads(store.get("on-gpu/result.json"))
     assert "harness_error" not in made and made["host"] is None and made["arms"]["original"]["status"] == "ok"
+
+
+def test_outputs_are_compared_and_written_by_the_adapter_with_the_jobs_option(monkeypatch):
+    configured = []
+    monkeypatch.setattr(Target, "configure", lambda self, chosen: configured.append(chosen))
+    evaluate.adapter.cache_clear()
+    output = np.zeros((2, 2, 3), dtype=np.uint8)
+    evaluate.difference({"target": "fake", "option": "size=2"}, output, output)
+    evaluate.output_key({"target": "fake", "option": "size=2", "out": "x"}, "best", practice_cases("fake")[0], output)
+    evaluate.difference({"target": "fake"}, output, output)
+    assert configured == [{"size": "2"}]
+    evaluate.adapter.cache_clear()
