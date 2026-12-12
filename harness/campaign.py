@@ -21,6 +21,7 @@ from pathlib import Path
 
 from harness import agent, backends, kb, keys, strategy, workspace
 from harness.adapter import load_target
+from harness.budget import STOPPING, Budget
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
 from harness.errors import ERROR_TAIL, LOG_TAIL, HarnessError
@@ -36,8 +37,6 @@ from harness.verdict import (Rule, decide, hidden_report, kind_table, measured, 
                              stored_times, times_of)
 
 RETRY_S = 600  # the wait after a session that failed before it ran a test, for example at a usage limit
-ENDING = ("{why}, so the campaign is ending and this command runs nothing. Write your handoff with "
-          ".harness/bin/handoff now, then stop.")
 NUDGE = ("Nobody reads this session, and nobody will answer it. The session is not over, and the next session is "
          "a new one that will not remember this one. Do the step that you proposed now, yourself: open the "
          "project with .harness/bin/project and do its first step, ending it with .harness/bin/checkpoint, or make "
@@ -47,7 +46,6 @@ STRATEGY_NUDGE = ("Nobody reads this session, and nobody will answer it. The ses
                   f"Write the list to {strategy.FILE} now and run .harness/bin/directions.")
 NUDGE_MIN_S = 600  # the least time left in the session for a nudge
 STOP_POLL_S = 30  # how often a running campaign looks in the store for a stop request
-STOPPING = "a stop is requested"
 
 
 def pending_stop(store, state: dict) -> str | None:
@@ -111,13 +109,12 @@ class Campaign:
         self.output = load_target(self.state["target"]).output  # the word for one output
         self.rule = Rule()
         self.current = Session()  # the session in progress
+        self.budget = Budget(self.state, runner, self.stop_requested)
         # Each command of the agent runs in a thread of its own. It holds the lock while it reads or changes the
         # state and the workspace, and lets it go while it waits for a GPU run, so that other commands run then.
         self.lock, self.local = threading.Lock(), threading.local()
         self.answering = {}  # the thread that answers each request of the session, by the name of its file
-        self.running = 0  # the GPU runs in progress
         self.testing = set()  # the series of the tests in progress: their best and their tree
-        self.started = None  # when the session in progress started
         self.worked = False  # whether a session of the agent has cost anything since this process started
         self.stop_seen = None  # when this process found a stop request in the store
         self.stop_id = None  # and the id of that request
@@ -189,7 +186,7 @@ class Campaign:
                 return
             stored = json.loads(self.store.get(key))
             stored |= {name: self.state[name] for name in self.SPEND if name in self.state}
-            self.store.put(key, json.dumps(stored | {"seconds": self.seconds()}, indent=1).encode())
+            self.store.put(key, json.dumps(stored | {"seconds": self.budget.seconds()}, indent=1).encode())
 
     @property
     def notes(self) -> list[str]:
@@ -209,15 +206,14 @@ class Campaign:
     def on_gpu(self):
         """Around a GPU run: the command of this thread lets the lock go until the run ends."""
         held = getattr(self.local, "held", False)
-        self.running += 1
-        if held:
-            self.lock.release()
-        try:
-            yield
-        finally:
+        with self.budget.gpu_run():
             if held:
-                self.lock.acquire()
-            self.running -= 1
+                self.lock.release()
+            try:
+                yield
+            finally:
+                if held:
+                    self.lock.acquire()
 
     @property
     def one_arm(self) -> bool:
@@ -248,42 +244,10 @@ class Campaign:
             run = self.runner.run([job | {"campaign": self.state["id"]}
                                    | ({"release_memory": True} if self.state.get("release_memory") else {})
                                    for job in jobs], turn or self.turn("a run of the harness"))
-        self.state["gpu_dollars"] += run.dollars
-        self.state["run_dollars"] = run.dollars
+        self.budget.pay(run)
         self.save()
         self.store_spend()
         return {"seconds": run.seconds, "dollars": run.dollars, "log": run.log}
-
-    def seconds(self) -> float:
-        """The time of the campaign: of its sessions, with the one in progress. A pause does not count."""
-        return self.state["seconds"] + (time.time() - self.started if self.started else 0.0)
-
-    def final_dollars(self) -> float:
-        """What the final measurement is expected to cost: the most that one test with a full stage has cost, in one
-        arm times the 2 ROUNDS loads of the final measurement. Until a test has run its full stage, a tenth of the GPU
-        cap."""
-        known = self.state.get("final_dollars")
-        return 0.1 * self.state["caps"]["gpu_dollars"] if known is None else known
-
-    def left(self) -> float:
-        """The GPU budget that is left for sessions: the cap, less the spend so far and the expected cost of the
-        final measurement, which runs after the loop and must fit in the cap too."""
-        return self.state["caps"]["gpu_dollars"] - self.state["gpu_dollars"] - self.final_dollars()
-
-    def spent(self) -> str | None:
-        """Why the agent's GPU commands run nothing more: what is left of the GPU budget for sessions does not pay
-        for one more run at the cost of the last one, or the time of the campaign is used. A GPU that costs nothing, as in a local
-        campaign, uses no budget, so even a cap of 0 lets it run."""
-        state, caps, left = self.state, self.state["caps"], self.left()
-        paid = self.runner.price > 0
-        # Each run in progress may cost as much as the last one.
-        if left < 0 or left < (state.get("run_dollars") or 0.0) * (1 + self.running) or (left == 0 and paid):
-            return "the GPU budget is used"
-        if self.seconds() >= caps["hours"] * 3600:
-            return "the time limit is reached"
-        if self.stop_requested():
-            return STOPPING
-        return None
 
     def stop_requested(self) -> bool:
         """Whether ``sinter stop --finish`` asked the campaign to end. The store is read at most every STOP_POLL_S."""
@@ -294,25 +258,6 @@ class Campaign:
                 if self.stop_id:
                     self.stop_seen = time.time()
         return self.stop_seen is not None
-
-    def ending(self) -> tuple[str, int] | None:
-        """The answer of a GPU command once the campaign is ending."""
-        why = self.spent()
-        return (ENDING.format(why=why[0].upper() + why[1:]), 1) if why else None
-
-    def stop_reason(self) -> str | None:
-        state, caps = self.state, self.state["caps"]
-        if why := self.spent():
-            return why
-        # The budget is also used when what is left does not pay for one more session at the mean cost so far.
-        # With less than that, the agent can start work and cannot test it.
-        if self.left() < state["gpu_dollars"] / max(1, state["sessions"]):
-            return "the GPU budget is used"
-        if state["agent_dollars"] >= caps["agent_dollars"]:
-            return "the agent budget is used"
-        if state["streak"] >= caps["max_failures_in_a_row"]:
-            return f"{caps['max_failures_in_a_row']} evaluations in a row kept no change"
-        return None
 
     def caches(self) -> dict:
         """The compile caches of the two arms, so that a load does not compile every kernel again.
@@ -643,7 +588,7 @@ class Campaign:
         project, session = self.open_project(), self.current
         if not project or session.chain.get("project") != project["id"]:
             return 'A checkpoint is for a step of a project. Open one with .harness/bin/project "<name>" "<plan>".', 1
-        if ended := self.ending():
+        if ended := self.budget.ending():
             return ended
         kinds, what, wrong = self.named_kinds(arguments)
         if wrong:
@@ -800,7 +745,7 @@ class Campaign:
 
     def test(self, arguments: list[str]) -> tuple[str, int]:
         """The quick stage on the kinds that the agent names, then every kind."""
-        if ended := self.ending():
+        if ended := self.budget.ending():
             return ended
         kinds, hypothesis, wrong = self.named_kinds(arguments)
         if wrong:
@@ -911,7 +856,7 @@ class Campaign:
 
     def run_script(self, arguments: list[str]) -> tuple[str, int]:
         """Runs one script of the workspace on the GPU: no evaluation, no attempt. Its GPU time is paid."""
-        if ended := self.ending():
+        if ended := self.budget.ending():
             return ended
         cold = arguments[:1] == ["--cold"]
         arguments = arguments[cold:]
@@ -995,11 +940,7 @@ class Campaign:
 
     def charge_scratch(self, run, out: str, ran: bool = False) -> None:
         """Adds the GPU time of scratch runs to the campaign and to the spend records of the store."""
-        state = self.state
-        state["gpu_dollars"] += run.dollars
-        state["scratch_runs"] = state.get("scratch_runs", 0) + ran
-        state["scratch_seconds"] = state.get("scratch_seconds", 0.0) + run.seconds
-        state["scratch_dollars"] = state.get("scratch_dollars", 0.0) + run.dollars
+        self.budget.pay_scratch(run, ran)
         self.save()
         self.store_spend()
         with printed_failure(f"record ${run.dollars:.2f} of scratch spend"):
@@ -1144,7 +1085,7 @@ class Campaign:
         self.start_step()
         shutil.rmtree(self.workspace / workspace.PRIVATE / "scratch", ignore_errors=True)
         (self.workspace / strategy.FILE).unlink(missing_ok=True)  # git ignores it, so a reset leaves it
-        started = self.started = time.time()  # the time of the session includes the profile of the best
+        started = self.budget.started = time.time()  # the time of the session includes the profile of the best
         if self.state.get("profile_commit") != self.state["best"]:
             self.profile_best()
         if not self.current.strategy:  # before the session, so that its first test does not wait for it
@@ -1154,7 +1095,7 @@ class Campaign:
                    if (record.get("workload") or DEFAULT) == self.workload]  # the attempts of this workload only
         self.current.earlier = [record for record in records if record.get("campaign") == self.state["id"]]
         # The session ends at the latest after SESSION_S, or GRACE_S after the time of the campaign is used.
-        session_s = min(SESSION_S, max(0.0, self.state["caps"]["hours"] * 3600 - self.seconds()) + GRACE_S)
+        session_s = min(SESSION_S, max(0.0, self.state["caps"]["hours"] * 3600 - self.budget.seconds()) + GRACE_S)
         if self.current.strategy:
             page = strategy_briefing(self.state, records, self.profile_text(), self.limits, self.rule,
                                      "\n\n".join(filter(None, [self.handoffs(), self.earlier_lists()])), session_s)
@@ -1215,7 +1156,7 @@ class Campaign:
             self.end_step(lost)
         workspace.reset(self.workspace, self.state["best"])
         self.state["seconds"] += time.time() - started
-        self.started = None
+        self.budget.started = None
         self.backup()
         return report | {"seconds": time.time() - started,
                          "attempts": [record["id"] for record in self.current.records], "unstarted": unstarted,
@@ -1240,7 +1181,7 @@ class Campaign:
     def nudge(self, report: dict, deadline: float) -> str:
         """The message that resumes a session that ended with nothing: in an ordinary session no verdict, no
         checkpoint and no open project; in a strategy session no list. Empty when there is none to send."""
-        if report.get("is_error") or self.stop_reason() or deadline - time.time() < NUDGE_MIN_S:
+        if report.get("is_error") or self.budget.stop_reason() or deadline - time.time() < NUDGE_MIN_S:
             return ""
         if self.current.strategy:
             listed = self.listed(self.state.get("strategies", [])) or (self.workspace / strategy.FILE).exists()
@@ -1252,7 +1193,7 @@ class Campaign:
         before it held them runs at the backend's. Returns the reason."""
         model, effort = self.state.get("model"), self.state.get("effort")
         done, self.state["stopped"], wait = 0, None, False
-        while not (reason := self.stop_reason()):
+        while not (reason := self.budget.stop_reason()):
             if max_sessions is not None and done >= max_sessions:
                 reason = f"{max_sessions} sessions are done"
                 break
