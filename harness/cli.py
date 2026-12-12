@@ -14,7 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
-from harness import calibration, cleanup, hosts, install, keys, machine, report, smoke
+from harness import calibration, cleanup, hosts, install, keys, machine, report, runtime, smoke
 from harness.adapter import TARGETS, load_target, names, option_text, starting_code
 from harness.campaign import Campaign, pending_stop, scratch
 from harness.compare import Limits
@@ -44,7 +44,7 @@ def on_modal(args) -> bool:
     """Whether the GPU runs of the command run on Modal: with --modal, and on the Modal CPU host, which has no GPU,
     for a target that has a GPU runtime."""
     return bool(args.modal or getattr(args, "host", None) == "modal-cpu" and args.target
-                and (TARGETS / args.target / "runtime.json").exists())
+                and runtime.exists(args.target))
 
 
 def store_of(args) -> str:

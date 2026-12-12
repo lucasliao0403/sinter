@@ -3,12 +3,11 @@
 It holds what the agent needs to choose the next change. Everything else stays behind the ``kb`` command.
 """
 
-import json
 import re
 import textwrap
 from collections import Counter
 
-from harness import kb, strategy
+from harness import kb, runtime, strategy
 from harness.agent import SHELL_DOMAINS
 from harness.adapter import TARGETS, Target, load_target
 from harness.workload import DEFAULT, definition, practice_cases, shares
@@ -360,18 +359,16 @@ def standing(state: dict, session_s: float) -> str:
 
 def packages(target: str) -> str:
     """The pinned Python packages of the target's GPU image, with the packages of its kernel tools."""
-    runtime = TARGETS / target / "runtime.json"
-    if not runtime.exists():
+    if not runtime.exists(target):
         return "not listed"
-    settings = json.loads(runtime.read_text())
+    settings = runtime.read(target)
     return ", ".join(settings["pip"] + settings.get("kernel_tools", {}).get("pip", []))
 
 
 def kernel_tools(target: str) -> str:
     """The rule on the kernel tools of the target's GPU image, from its runtime.json, ending in a new line; empty for a
     target without them."""
-    runtime = TARGETS / target / "runtime.json"
-    tools = json.loads(runtime.read_text()).get("kernel_tools") if runtime.exists() else None
+    tools = runtime.read(target).get("kernel_tools") if runtime.exists(target) else None
     if not tools:
         return ""
     names = ", ".join(f"`{package.split('==')[0]}`" for package in tools["pip"])
@@ -383,23 +380,23 @@ def kernel_tools(target: str) -> str:
 
 def machine(state: dict) -> str:
     """The rule on what this machine has of the GPU box, ending in a new line; empty when there is nothing to say."""
-    runtime = TARGETS / state["target"] / "runtime.json"
-    if state.get("host") == "modal-cpu" and runtime.exists():
-        site = f"/usr/local/lib/python{json.loads(runtime.read_text())['python']}/site-packages"
+    has = runtime.exists(state["target"])
+    if state.get("host") == "modal-cpu" and has:
+        site = f"/usr/local/lib/python{runtime.read(state['target'])['python']}/site-packages"
         return textwrap.fill(f"- This machine runs the image of the GPU box, without its GPU. Here `python` imports "
                              f"the packages above, their source is in `{site}`, and the kernel tools of the image run, "
                              "for example `nvcc` and `g++`. Code that needs a GPU fails here. The file tools reach only "
                              "this folder, and the shell reaches that source too.", 118, subsequent_indent="  ") + "\n"
     if state.get("host", "laptop") != "laptop":
         return ""
-    if runtime.exists() and (python := gpu_python(state["target"])):
-        site = python.parent.parent / "lib" / f"python{json.loads(runtime.read_text())['python']}" / "site-packages"
+    if has and (python := gpu_python(state["target"])):
+        site = python.parent.parent / "lib" / f"python{runtime.read(state['target'])['python']}" / "site-packages"
         return textwrap.fill(f"- This machine is the GPU box. `{python}` imports the packages above, and their source "
                              f"is in `{site}`. Run code on the GPUs with `scratch`, which waits until no test uses "
                              "them: code that the shell runs there shares them with a test in progress and changes "
                              "its times.", 118, subsequent_indent="  ", break_on_hyphens=False,
                              break_long_words=False) + "\n"
-    return "- This machine does not have the packages of the GPU box.\n" if runtime.exists() else ""
+    return "- This machine does not have the packages of the GPU box.\n" if has else ""
 
 
 def sharing(gpu: str, shared: bool) -> str:

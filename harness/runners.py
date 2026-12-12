@@ -130,7 +130,7 @@ class LocalRunner:
         atexit.register(self.close)
         end_abandoned()  # those of a harness that was killed, which hold GPU memory
         self.interpreter, self.gpu, self.weights = Path(sys.executable), "cpu", None
-        if target and (TARGETS / target / "runtime.json").exists():
+        if target and runtime.exists(target):
             from harness.install import gpu_python
 
             if not (python := gpu_python(target)):

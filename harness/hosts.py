@@ -16,11 +16,10 @@ import re
 import shlex
 import tomllib
 
-from harness.adapter import TARGETS
+from harness import runtime
 from harness.config import AWS_KEYS, MODAL_APP, MODAL_PREFIX, ROOT, modal_name
 from harness.gpu.arm import CUDA_BIN
 from harness.runners import modal_app, tar_bytes
-from harness.runtime import gpu_image
 
 CLAUDE_CODE = "2.1.310"  # the flags in harness/backends/claude.py are those of this version
 LOGIN_SECRET = "claude-code"  # the Modal secret that holds CLAUDE_CODE_OAUTH_TOKEN
@@ -54,7 +53,7 @@ def image(target: str):
     import modal
 
     packages = harness_packages()
-    base = gpu_image(target) if (TARGETS / target / "runtime.json").exists() else \
+    base = runtime.gpu_image(target) if runtime.exists(target) else \
         modal.Image.debian_slim(python_version="3.12")
     return (base.apt_install("git", "nodejs", "npm", "bubblewrap", "socat", "ripgrep")
             .run_commands(f"python -m venv {VENV}", f"{VENV}/bin/pip install --no-cache-dir {shlex.join(packages)}",

@@ -108,8 +108,8 @@ from pathlib import Path
 
 import numpy as np
 
-from harness import keys, machine
-from harness.adapter import TARGETS, Target, load_target
+from harness import keys, machine, runtime
+from harness.adapter import Target, load_target
 from harness.config import gpu_type
 from harness.workload import DEFAULT, cases_folder, practice_cases
 from harness.cases import Case, loads
@@ -199,10 +199,9 @@ def load_cases(job: dict, store) -> list[Case]:
 def weight_files(job: dict) -> list[Path]:
     """The weight files of the job's target and options under ``$WEIGHTS_DIR``, as its runtime.json names them. None
     without ``$WEIGHTS_DIR`` or a runtime.json."""
-    spec = TARGETS / job["target"] / "runtime.json"
-    if not os.environ.get("WEIGHTS_DIR") or not spec.is_file():
+    if not os.environ.get("WEIGHTS_DIR") or not runtime.exists(job["target"]):
         return []
-    weights = load_target(job["target"], job.get("option", "")).weights(json.loads(spec.read_text())["weights"])
+    weights = load_target(job["target"], job.get("option", "")).weights(runtime.read(job["target"])["weights"])
     folder = Path(os.environ["WEIGHTS_DIR"]) / weights["folder"]
     return sorted({path for pattern in weights["files"] for path in folder.glob(pattern) if path.is_file()})
 
