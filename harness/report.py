@@ -20,7 +20,7 @@ import numpy as np
 
 from harness import backends, keys
 from harness.records import load_state, spend
-from harness.verdict import arms, kind_table, measured
+from harness.verdict import arms, geomean, kind_table, measured
 
 RUNS = ("attempts", "checks", "profiles")  # the prefixes of the runs that sessions start
 THREADS = 32
@@ -321,10 +321,6 @@ def problem_lines(sessions: list[dict], runs: list[dict]) -> list[str]:
     harness = sum("harness_error" in run["result"] or (run["result"].get("arms") or {}).get("best", {}).get("status",
                   "ok") != "ok" for run in runs if run["result"])
     return [f"PROBLEMS {errors} sessions with an error, {harness} harness errors"]
-
-
-def geomean(values: list[float]) -> float:
-    return float(np.exp(np.mean(np.log(values))))
 
 
 def compare_lines(state: dict, other: dict) -> list[str]:

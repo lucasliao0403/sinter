@@ -53,6 +53,12 @@ class Rule:
     drift: float = 0.004
 
 
+def geomean(values: list[float], weights: np.ndarray | None = None) -> float:
+    """The geometric mean of ``values``; with ``weights``, which sum to 1, the weighted one."""
+    logs = np.log(values)
+    return float(np.exp(np.mean(logs) if weights is None else np.dot(weights, logs)))
+
+
 def stored(row: dict) -> bool:
     """Whether the best's runs of a kind were timed apart from the candidate's, earlier and in processes of their own
     ("best_processes" of the row): a test in one arm. Else each candidate run has a run of the best next to it."""
@@ -164,8 +170,7 @@ def pool(kinds: list[dict], earlier: list[dict]) -> list[dict]:
                 own += [f"{test['test']}/{process}" for process in pairs]
         row |= {"best_runs": best, "candidate_runs": candidate, "processes": own}
         if "best_s" in row:  # the geometric means, as in hidden_report
-            row["best_s"], row["candidate_s"] = (float(np.exp(np.mean(np.log(row[key])))) for key in ("best_runs",
-                                                                                                     "candidate_runs"))
+            row["best_s"], row["candidate_s"] = geomean(row["best_runs"]), geomean(row["candidate_runs"])
         made.append(row)
     return made
 
@@ -369,8 +374,7 @@ def speed(kinds: list[dict], rule: Rule, look: int = 1) -> dict:
         row["uncertainty"] = float(1 - np.exp(-np.sqrt(variance(row))))
     # The weighted geometric mean of the times, so that a large request counts by its share and not by its time.
     share = weights(kinds)
-    best, candidate = (float(np.exp(np.dot(share, [np.log(row[key]) for row in kinds]))) for key in ("best_s",
-                                                                                                    "candidate_s"))
+    best, candidate = (geomean([row[key] for row in kinds], share) for key in ("best_s", "candidate_s"))
     improvement = float(1 - np.exp(mean_change(kinds)))
     times = scale(kinds, rule, look)
     uncertainty, bar = needed(spread(kinds) + allowance(kinds, rule), rule, look, times)
@@ -568,8 +572,8 @@ def hidden_report(result: dict, limits: Limits, arm: str = "candidate") -> list[
         row["processes"].append(candidate.get("process", 1))
     rows = {kind: row for kind, row in zip(rows, with_stored(list(rows.values()), times))}
     for row in rows.values():  # the geometric means, so that candidate_s / best_s is the mean change of the runs
-        row["best_s"], row["candidate_s"] = (float(np.exp(np.mean(np.log(row[key] or row["candidate_runs"]))))
-                                             for key in ("best_runs", "candidate_runs"))
+        row["best_s"], row["candidate_s"] = geomean(row["best_runs"] or row["candidate_runs"]), geomean(
+            row["candidate_runs"])
     return with_shares(list(rows.values()), result.get("job", {}).get("shares"))
 
 
