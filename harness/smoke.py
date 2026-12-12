@@ -73,6 +73,8 @@ def verdict(store, campaign_id: str, projects: bool = False) -> tuple[bool, str,
 def wait(campaign_id: str, seconds: float = WAIT_S) -> str:
     """Waits for the sandbox of a campaign to end. Returns the end of what it printed."""
     sandbox, deadline = hosts.find(campaign_id), time.time() + seconds
+    if sandbox is None:
+        return "the campaign has no sandbox"
     while sandbox.poll() is None:
         if time.time() > deadline:
             hosts.stop(campaign_id)

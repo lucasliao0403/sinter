@@ -71,3 +71,8 @@ def test_a_strategy_session_with_no_list_fails(tmp_path):
     ok, text = smoke.run("laptop", str(tmp_path / "store"), arguments=project_agent(tmp_path, directions=False),
                          projects=True)
     assert not ok and text.startswith("FAIL: the strategy session stored no list of directions")
+
+
+def test_a_campaign_without_a_sandbox_is_waited_for_at_once(monkeypatch):
+    monkeypatch.setattr(smoke.hosts, "find", lambda campaign_id: None)
+    assert smoke.wait("c1") == "the campaign has no sandbox"
