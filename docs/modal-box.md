@@ -7,7 +7,7 @@ How to run sinter in its default mode on one Modal GPU that you log into with SS
 On your own computer, in a clone with a Modal token (`modal token new`) and the store's keys in `.env`:
 
 ```
-.venv/bin/python -m harness.box --gpu A100-80GB --hours 24
+.venv/bin/python -m harness.box --gpu L40S --hours 24
 ```
 
 It prints the ssh command and the command that stops the machine. The key is the first `~/.ssh/*.pub`, or `--key`. `/root/sinter.env` on the machine holds the store's keys from your `.env`, the Claude login from the Modal secret `claude-code`, `HARNESS_DATA=/data` and `HARNESS_AGENT_USER=ubuntu`.
