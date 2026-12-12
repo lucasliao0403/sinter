@@ -527,7 +527,7 @@ class ModalRunner:
             return None
         try:
             held = json.loads(b"".join(volume.read_file(PRACTICE_KEYS)))
-        except FileNotFoundError:  # a volume that fill_practice has not filled
+        except Exception:  # an empty volume
             held = None
         if held != wanted:
             self.fill_practice(volume, originals, wanted)
