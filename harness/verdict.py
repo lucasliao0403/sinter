@@ -54,6 +54,11 @@ class Rule:
     drift: float = 0.004
 
 
+# How a test in one arm timed the best: "one_arm" of its decision (``one_arm``). A test in two arms has none.
+STORED = "stored"  # against the stored times of the best (``stored_times``)
+ALTERNATED = "alternated"  # one arm at a time, in turns (``harness.evaluation.alternated``)
+
+
 class KindRow(TypedDict, total=False):
     """The runs of one hidden kind, as the verdict counts them. A row is a plain dict, as records store it.
 
@@ -451,8 +456,8 @@ def measured(speed: dict) -> str:
 
 def arms(decision: dict) -> str:
     """How the verdict timed the two versions, in a few words."""
-    return {"stored": "one arm, against stored times of the best",
-            "alternated": "one arm at a time, in turns"}.get(decision.get("one_arm"), "two arms")
+    return {STORED: "one arm, against stored times of the best",
+            ALTERNATED: "one arm at a time, in turns"}.get(decision.get("one_arm"), "two arms")
 
 
 def memory(best: list[dict], candidate: list[dict], rule: Rule) -> dict:
@@ -687,6 +692,13 @@ def stopped_early(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
     return {}, [f"the test stopped after {where}: {stopped['why']}"]
 
 
+def one_arm(result: dict) -> str | None:
+    """How the test of ``result`` timed the best in one arm, ``ALTERNATED`` or ``STORED``; None in two arms."""
+    if result.get("job", {}).get("rounds"):
+        return ALTERNATED
+    return STORED if stored_times(result) else None
+
+
 def candidate_failure(candidate: dict) -> dict:
     """The reason and the error of a candidate that failed. An error on a hidden case can show the case, so it is
     left out."""
@@ -710,8 +722,8 @@ def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candid
     if not times and best["status"] != "ok":
         return {"verdict": "error", "reasons": [f"the current best failed: {best['status']}"]}
     decision = {"verdict": "rejected", "reasons": [], "practice": practice_report(result, limits, arm)}
-    if times or result.get("job", {}).get("rounds"):
-        decision["one_arm"] = "alternated" if result["job"].get("rounds") else "stored"
+    if mode := one_arm(result):
+        decision["one_arm"] = mode
     if candidate["status"] != "ok":
         return decision | candidate_failure(candidate)
     if not times and not same_cases(best["runs"], candidate["runs"]):
