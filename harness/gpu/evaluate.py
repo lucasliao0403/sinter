@@ -20,7 +20,6 @@ import sys
 import tempfile
 import time
 import traceback
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
@@ -35,8 +34,8 @@ from harness.workload import practice_cases
 from harness.cases import Case
 from harness.compare import Limits, within
 from harness.gpu.arm import UNPRIVILEGED, Arm, machine_root
-from harness.gpu.job import (CHECKS, DEFAULTS, SPENT, THREADS, difference, load_cases, output_key, spent, to_npy,
-                              workload)
+from harness.gpu.job import (CHECKS, DEFAULTS, SPENT, THREADS, Evaluation, difference, load_cases, output_key, spent,
+                              to_npy, workload)
 from harness.gpu.steps import Stored, late_checks, step_checks, step_count, store_states, survived
 from harness.gpu.slots import arm_at, cache_files, locked, pack_caches, save_caches
 from harness.gpu.timing import (DIFFERS, cost, differs, run_case, stop_reason, time_again, time_output, timed_kinds,
@@ -142,27 +141,26 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         rest = [case for case in cases if case.group == "hidden"]
     order = practice + [case for case in rest for _ in range(job["passes"] if case.group == "hidden" else 1)]
     checks = None if job["checks"] is None else CHECKS | job["checks"]
-    checked = {arm.name: {} for arm in arms if checks and arm.name in checks["arms"]}
-    held, pending, ended = {}, [], False  # outputs for the loop check; checks that run after the last output
-    seed = secrets.randbits(63)
+    ev = Evaluation(job, store, workdir, cases, seed=secrets.randbits(63), runs={arm.name: [] for arm in arms},
+                    warmups={arm.name: 0.0 for arm in arms},
+                    checked={arm.name: {} for arm in arms if checks and arm.name in checks["arms"]})
+    pending, ended = [], False  # the checks that run after the last output
     timed_at = {case.id: position for position, case in enumerate(order)
                 if case.group == "hidden" or position < len(practice)}  # the last timed output of each case
     by_id = {case.id: case for case in cases}
-    states = Stored(store, job["originals"], [by_id[case_id] for case_id in sorted(timed_at, key=timed_at.get)],
-                    len(checked)) if checked else None  # read while the arms load, in the order of their checks
+    if ev.checked:  # read while the arms load, in the order of their checks
+        ev.states = Stored(store, job["originals"], [by_id[case_id] for case_id in sorted(timed_at, key=timed_at.get)],
+                           len(ev.checked))
     original = lambda case: np.load(io.BytesIO(store.get(keys.original(job["originals"], case))))
     with spent("load"), ThreadPoolExecutor(len(arms) + THREADS) as pool:
         loading = [pool.submit(arm.request, {"op": "load"}, job["load_timeout_s"]) for arm in arms]
         with spent("originals"):  # read while the arms load
-            originals = dict(zip([case.id for case in cases], pool.map(original, cases)))
+            ev.originals = dict(zip([case.id for case in cases], pool.map(original, cases)))
         loaded = [future.result() for future in loading]
     read_weights()
-    runs = {arm.name: [] for arm in arms}
-    warmups = {arm.name: 0.0 for arm in arms}
-    kept = {}  # the outputs to save. They are saved after the last run, so that the saving disturbs no timing.
-    failed_in = {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
-    public_log_bytes, stopped, packed, turns, begun = {}, None, None, {"practice": 0, "hidden": 0}, {}
-    costs = defaultdict(float)  # the wall time of the warm-ups and of the timed outputs of each kind, in both arms
+    runs, failed_in = ev.runs, ev.failed_in
+    failed_in |= {arm.name: None if load else "load" for arm, load in zip(arms, loaded)}
+    public_log_bytes, stopped, turns = {}, None, {"practice": 0, "hidden": 0}
     rule = Rule(**job["stop"]["rule"]) if job["stop"] else None
     reload = max((load["seconds"] for load in loaded if load), default=0.0)  # what loading the arms again costs
     profiles, profile_errors = {}, {}
@@ -176,43 +174,43 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             break
         if case.group == "hidden" and not public_log_bytes:
             public_log_bytes = {arm.name: arm.log_size() for arm in arms}
-            packed = pack_caches(arms, job) if job["stop"] else None
+            ev.packed = pack_caches(arms, job) if job["stop"] else None
         # After the first hidden case, a failure counts as one on a hidden case, and the agent sees no detail of
         # it: the code under test could carry a hidden prompt into the error of a later practice case.
         where = "hidden" if public_log_bytes else case.group
         turns[case.group] += 1
         if case.group == "hidden":  # from one run to the next, and between the first runs of the hidden cases
-            begun.setdefault(case.id, len(begun))
-            turn = begun[case.id] + sum(run["case"] == case.id for run in runs[alive[0].name])
+            ev.begun.setdefault(case.id, len(ev.begun))
+            turn = ev.begun[case.id] + sum(run["case"] == case.id for run in runs[alive[0].name])
         else:
             turn = turns[case.group] - 1
         now = []  # the arms whose checks of this case the stop rule needs
         for arm in reversed(alive) if turn % 2 else alive:  # the arm that goes first alternates
             if case.group == "practice" and (position >= len(practice) or arm.name in job["short_warmup"]):
-                with cost(costs, case.kind, "warm_s"):
-                    warmed = warm_shape(arm, case, job, warmups)
+                with cost(ev.costs, case.kind, "warm_s"):
+                    warmed = warm_shape(arm, case, ev)
                 if not warmed:
                     failed_in[arm.name] = where
                 continue
-            with cost(costs, case.kind, "time_s") if case.group == "hidden" else nullcontext():
-                output = time_output(arm, case, job, runs, originals, kept)
+            with cost(ev.costs, case.kind, "time_s") if case.group == "hidden" else nullcontext():
+                output = time_output(arm, case, ev)
             if output is None:
                 failed_in[arm.name] = where
                 continue
-            if arm.name in checked and timed_at[case.id] == position and (not wanted or outside(arm, case, wanted)):
-                held[arm.name, case.id] = output
+            if arm.name in ev.checked and timed_at[case.id] == position and (not wanted or outside(arm, case, wanted)):
+                ev.held[arm.name, case.id] = output
                 if outside(arm, case, stop_limits):
                     now.append(arm)
                 else:
                     pending.append((arm, case))
-            elif arm.name in checked and timed_at[case.id] == position:
-                states.release(case, checked=False)  # its output is within the limits, so it is not checked
+            elif arm.name in ev.checked and timed_at[case.id] == position:
+                ev.states.release(case, checked=False)  # its output is within the limits, so it is not checked
         for arm in now:  # after the outputs of both arms, so that the order is the same whichever arm went first
             with spent("checks"):
-                record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, states)
-            states.release(case)
+                record = step_checks(arm, case, ev.originals[case.id], checks["steps"], ev.seed, job, ev.states)
+            ev.states.release(case)
             ended |= not survived(arm, record)
-            checked[arm.name][case.id] = record | ({"late": True} if public_log_bytes else {})
+            ev.checked[arm.name][case.id] = record | ({"late": True} if public_log_bytes else {})
         profiled = [c for c in practice if c.kind == job["profile"]][:1] if position == len(practice) - 1 else []
         if profiled and not any(failed_in.values()):
             profiles, profile_errors = profile_arms(arms, profiled[0], job)
@@ -224,10 +222,10 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
             if ended:
                 why = DIFFERS + ", and its single-step checks did not finish"
             elif quick_done:
-                why = differs(job, runs["candidate"], list(checked.get("candidate", {}).values()))
+                why = differs(job, runs["candidate"], ev.candidate_checks())
             else:  # after the last run of a hidden case
                 why = case.group == "hidden" and timed_at[case.id] == position and stop_reason(
-                    job, cases, runs, list(checked.get("candidate", {}).values()), rule.extra_seconds - reload)
+                    job, cases, runs, ev.candidate_checks(), rule.extra_seconds - reload)
             if why:
                 done = len({case.id for case in order[:position + 1] if case.group == "hidden"})
                 stopped = {"stage": "quick" if position < len(practice) else "full", "kinds": done,
@@ -236,33 +234,31 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
     looks, fresh = [], []
     if job["stop"] and not stopped and not any(failed_in.values()):
         hidden = [case for case in cases if case.group == "hidden"]
-        looks.append(judge(timed_kinds(hidden, runs, costs, job), job["first_look"],
+        looks.append(judge(timed_kinds(hidden, runs, ev.costs, job), job["first_look"],
                            rule.extra_seconds - reload, rule, job["first_look"] + rule.looks - 1)
                      | {"extra_seconds": 0.0})
     if checks:
         with spent("checks"):
-            late_checks(arms, checked, pending, held, wanted or stop_limits, runs, {case.id: case for case in cases},
-                        originals, seed, job, states, late=bool(public_log_bytes))
-    if states:
-        states.close()
+            late_checks(arms, pending, wanted or stop_limits, ev, late=bool(public_log_bytes))
+    if ev.states:
+        ev.states.close()
     if looks and looks[-1]["outcome"] == "undecided" and not any(failed_in.values()):
-        stopped, fresh = time_again(arms, job, cases, runs, originals, kept, begun, costs, failed_in, warmups,
-                                    list(checked.get("candidate", {}).values()), looks, workdir, store, packed)
+        stopped, fresh = time_again(arms, ev, looks)
     result = {}
     for arm, load in zip(arms, loaded):
         arm.stop()
         store.put(f"{job['out']}/logs/{arm.name}.log", arm.log_path.read_bytes())
         # The agent may see the log only up to the first hidden case.
         public = public_log_bytes.get(arm.name, arm.log_size())
-        result[arm.name] = summary(arm, load, runs[arm.name], failed_in[arm.name], public, warmups[arm.name])
+        result[arm.name] = summary(arm, load, runs[arm.name], failed_in[arm.name], public, ev.warmups[arm.name])
         if arm.name in profiles:
             profile = profiles[arm.name] | {"device": load["device"]}
             store.put(f"{job['out']}/profiles/{arm.name}.json", json.dumps(profile, indent=1).encode())
         if arm.name in profile_errors:
             result[arm.name]["profile_error"] = profile_errors[arm.name]
-        if arm.name in checked:
-            result[arm.name]["checks"] = {"seed": seed, "cases": sorted(checked[arm.name].values(),
-                                                                        key=lambda record: timed_at[record["case"]])}
+        if arm.name in ev.checked:
+            result[arm.name]["checks"] = {"seed": ev.seed, "cases": sorted(ev.checked[arm.name].values(),
+                                                                           key=lambda record: timed_at[record["case"]])}
     for arm in fresh:  # the pair of processes of the second look
         arm.stop()
         store.put(f"{job['out']}/logs/{arm.name}-again.log", arm.log_path.read_bytes())
@@ -272,10 +268,10 @@ def evaluate(job: dict, store, workdir: Path) -> dict:
         result["candidate"]["stopped"] = stopped
     if looks:
         result["candidate"]["looks"] = looks
-    if packed is not None or "hidden" not in job["groups"]:
-        save_caches(arms, job, store, packed)
+    if ev.packed is not None or "hidden" not in job["groups"]:
+        save_caches(arms, job, store, ev.packed)
     with spent("save_images"), ThreadPoolExecutor(THREADS) as pool:
-        list(pool.map(lambda item: store.put(*output_key(job, *item[0], item[1])), kept.items()))
+        list(pool.map(lambda item: store.put(*output_key(job, *item[0], item[1])), ev.kept.items()))
     return result
 
 

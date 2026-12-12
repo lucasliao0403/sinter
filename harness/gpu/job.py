@@ -1,5 +1,5 @@
-"""A job of ``harness.gpu.evaluate``: its fields and their defaults, its cases, the files of its outputs, and the wall
-time of its parts.
+"""A job of ``harness.gpu.evaluate``: its fields and their defaults, its cases, the files of its outputs, the wall
+time of its parts, and what the parts of an evaluation share while it runs (``Evaluation``).
 
 A job is a JSON object:
 
@@ -74,13 +74,19 @@ import io
 import time
 from collections import defaultdict
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from functools import cache
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from harness.adapter import Target, load_target
 from harness.cases import Case, loads
 from harness.workload import DEFAULT, cases_folder, practice_cases
+
+if TYPE_CHECKING:
+    from harness.gpu.steps import Stored
 
 DEFAULTS = {"groups": ["practice", "hidden"], "kinds": None, "practice_repeats": 1, "save_images": ["candidate"],
             "short_warmup": [], "stop": None, "quick": [], "profile": None, "repeats": 2, "passes": 1,
@@ -148,3 +154,31 @@ def load_cases(job: dict, store) -> list[Case]:
     # The practice case of a kind runs before its hidden case, so the hidden case does not pay for the first use
     # of the shape.
     return sorted(cases, key=lambda case: case.group != "practice")
+
+
+@dataclass
+class Evaluation:
+    """What the parts of an "evaluate" job share while it runs: the job, its cases, and the runs, outputs and checks of
+    its arms so far."""
+
+    job: dict
+    store: object
+    workdir: Path
+    cases: list[Case]
+    seed: int  # draws the steps and the cases of the checks
+    runs: dict[str, list[dict]]  # the timed runs of each arm, by its name
+    warmups: dict[str, float]  # the seconds of the short warm-ups of each arm
+    checked: dict[str, dict[str, dict]]  # the records of the checks of each arm with checks, by case id
+    states: "Stored | None" = None  # the states of the originals that the checks compare with
+    originals: dict[str, np.ndarray] = field(default_factory=dict)  # the original output of each case, by its id
+    failed_in: dict[str, str | None] = field(default_factory=dict)  # where each arm failed, or None
+    kept: dict = field(default_factory=dict)  # the outputs to save, by (arm name, case), after the last run
+    held: dict = field(default_factory=dict)  # the outputs for the loop checks, by (arm name, case id)
+    begun: dict[str, int] = field(default_factory=dict)  # the order of the first runs of the hidden cases
+    # The wall time of the warm-ups and of the timed outputs of each kind, in both arms: [kind, "warm_s" or "time_s"]
+    costs: defaultdict = field(default_factory=lambda: defaultdict(float))
+    packed: dict[str, bytes] | None = None  # the compile caches, packed before the first hidden case
+
+    def candidate_checks(self) -> list[dict]:
+        """The records of the checks of the arm "candidate" so far."""
+        return list(self.checked.get("candidate", {}).values())

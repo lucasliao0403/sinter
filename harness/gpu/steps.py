@@ -16,7 +16,7 @@ from harness.cases import Case
 from harness.checks import rule_b
 from harness.compare import Limits
 from harness.gpu.arm import Arm
-from harness.gpu.job import CHECKS, THREADS, difference, spent, to_npy
+from harness.gpu.job import CHECKS, THREADS, Evaluation, difference, spent, to_npy
 
 STATE_BYTES = 2 * 2**30  # the stored states that the single-step checks hold in memory at most
 
@@ -242,8 +242,7 @@ def survived(arm: Arm, record: dict) -> bool:
     return False
 
 
-def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limits: Limits | None, runs: dict,
-                cases: dict[str, Case], originals: dict, seed: int, job: dict, states: Stored, late: bool) -> None:
+def late_checks(arms: list[Arm], pending: list, limits: Limits | None, ev: Evaluation, late: bool) -> None:
     """The checks that run after the last output: the step and decode checks that the stop rule did not need, then
     the loop checks. They are untimed, and a crash in them fails no output.
 
@@ -251,25 +250,27 @@ def late_checks(arms: list[Arm], checked: dict, pending: list, held: dict, limit
     know them while it makes its outputs. With step limits in ``limits``, only a case that rule B can still pass is
     drawn.
     """
+    job, checked, states = ev.job, ev.checked, ev.states
     checks = CHECKS | job["checks"]
     for arm, case in pending:
         if arm.status == "ok" and not arm.ended:
-            record = step_checks(arm, case, originals[case.id], checks["steps"], seed, job, states)
+            record = step_checks(arm, case, ev.originals[case.id], checks["steps"], ev.seed, job, states)
             survived(arm, record)
             states.release(case)
         else:
             record = {"case": case.id, "error": "the arm failed or ended before its checks"}
         checked[arm.name][case.id] = record | ({"late": True} if late else {})
+    cases = {case.id: case for case in ev.cases}
     for arm in arms:
         if arm.name not in checked or arm.status != "ok" or arm.ended:
             continue
-        diffs = lambda case_id: [run["diff"] for run in runs[arm.name] if run["case"] == case_id]
+        diffs = lambda case_id: [run["diff"] for run in ev.runs[arm.name] if run["case"] == case_id]
         drawn = sorted(case_id for case_id, record in checked[arm.name].items() if "error" not in record
                        and not (limits and limits.steps and rule_b(record, diffs(case_id), limits)))
         count = len(drawn) if checks["loop_cases"] == "all" else min(checks["loop_cases"], len(drawn))
-        for case_id in np.random.default_rng(seed).choice(drawn, count, replace=False).tolist():
+        for case_id in np.random.default_rng(ev.seed).choice(drawn, count, replace=False).tolist():
             record = checked[arm.name][case_id]
-            record |= loop_check(arm, cases[case_id], held[arm.name, case_id], record["steps"], job, states)
+            record |= loop_check(arm, cases[case_id], ev.held[arm.name, case_id], record["steps"], job, states)
             record |= {"late": True} if late else {}
             if not survived(arm, record):
                 break
