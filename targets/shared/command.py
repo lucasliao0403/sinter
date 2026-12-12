@@ -14,7 +14,7 @@ from harness.adapter import TARGETS
 from harness.cases import GROUPS, Case, dumps, loads
 from harness.config import load_env, store_uri
 from harness.machine import default_store
-from harness.runners import confirm
+from harness.runners import LocalRunner, ModalRunner, confirm
 from harness.workload import DEFAULT, hidden_key
 from harness.store import open_store
 
@@ -90,3 +90,31 @@ def choose(drawn: list[tuple[str, list[str]]], avoid: frozenset[str] = frozenset
     return [prompt if group == "practice" else
             secrets.choice(left) if (left := [text for text in prompts if text not in avoid]) else None
             for (group, prompts), prompt in zip(drawn, chosen)]
+
+
+def case_id(group: str, kind: str) -> str:
+    """The id of the case of ``kind`` in ``group``, such as "h03"."""
+    return f"{group[0]}{int(kind):02d}"
+
+
+def padded(tokens: int, pad: int) -> int:
+    """``tokens`` rounded up to a multiple of ``pad``."""
+    return -(-tokens // pad) * pad
+
+
+def fitted(drawn: list[tuple[str, object, list[str]]], count_tokens, fits, avoid: frozenset[str]) -> list[str | None]:
+    """A prompt for each ``(group, kind, prompts)`` of ``drawn``, as ``choose`` picks it among the prompts whose token
+    count fits the kind (``fits(kind, count)``). ``count_tokens`` counts the tokens of all the prompts in one call."""
+    counts = iter(count_tokens([text for _, _, texts in drawn for text in texts]))
+    return choose([(group, [text for text in texts if fits(kind, next(counts))]) for group, kind, texts in drawn],
+                  avoid)
+
+
+def token_counts(target: str, script: str, prompts: list[str], modal: bool, tokenizer: str,
+                 files: dict[str, str] | None = None) -> list[int]:
+    """The token count of each of ``prompts``, which ``script`` prints as JSON on its last line. It runs in the
+    target's Python, in a paid Modal CPU sandbox with ``modal`` and else on this machine, with ``files`` and the
+    prompts in prompts.json, and takes ``tokenizer`` and the path of prompts.json as its arguments."""
+    runner = ModalRunner(target, "") if modal else LocalRunner("", target)
+    out = runner.python(script, (files or {}) | {"prompts.json": json.dumps(prompts)}, tokenizer, "{job}/prompts.json")
+    return json.loads(out.strip().splitlines()[-1])
