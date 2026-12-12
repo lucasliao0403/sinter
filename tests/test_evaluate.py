@@ -10,7 +10,7 @@ from harness.adapter import Target, starting_code
 from harness.workload import practice_cases
 from harness.compare import Limits
 from harness import verdict
-from harness.gpu import evaluate
+from harness.gpu import evaluate, timing
 from harness.gpu import job as gpu_job
 from harness.gpu.arm import UNPRIVILEGED
 from harness.gpu.evaluate import run_job
@@ -202,8 +202,8 @@ def test_a_quick_stage_runs_the_named_kinds_first_and_ends_the_job_when_an_image
 
 def test_the_arm_that_goes_first_alternates_between_the_runs_of_a_case_and_between_cases(store, tmp_path,
                                                                                          monkeypatch):
-    order, run_case = [], evaluate.run_case
-    monkeypatch.setattr(evaluate, "run_case", lambda arm, case, job: order.append(arm.name) or run_case(arm, case, job))
+    order, run_case = [], timing.run_case
+    monkeypatch.setattr(timing, "run_case", lambda arm, case, job: order.append(arm.name) or run_case(arm, case, job))
     same = str(starting_code("fake"))
     never = STOP | {"rule": STOP["rule"] | {"min_effect": -1.0}}
     result(store, tmp_path, arms={"best": same, "candidate": same}, stop=never, passes=2)
@@ -255,7 +255,7 @@ def test_a_profile_that_fails_leaves_the_worker_running():
 def test_a_test_times_again_in_a_fresh_pair_of_processes_while_its_gain_is_undecided(store, tmp_path, monkeypatch):
     """The candidate gains 0.8%, and its runs spread by 1% on either side: four runs of each kind leave that
     undecided, and more runs in a second pair of processes keep it."""
-    counts, run_case, order = {}, evaluate.run_case, {}
+    counts, run_case, order = {}, timing.run_case, {}
 
     def noisy(arm, case, job):
         order.setdefault(case.id, []).append((arm.name, arm.out.parent.name))
@@ -265,7 +265,7 @@ def test_a_test_times_again_in_a_fresh_pair_of_processes_while_its_gain_is_undec
             made["seconds"] *= 1 - 0.008 + 0.01 * (-1) ** counts[case.id]
         return made
 
-    monkeypatch.setattr(evaluate, "run_case", noisy)
+    monkeypatch.setattr(timing, "run_case", noisy)
     monkeypatch.setattr(verdict, "plan", lambda kinds, seconds: [6] * len(kinds))  # whatever a run of the fake costs
     same = str(starting_code("fake"))
     stop = STOP | {"rule": STOP["rule"] | {"extra_seconds": 120.0}}

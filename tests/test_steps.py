@@ -15,6 +15,7 @@ from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import practice_cases
 from harness.compare import Limits, StepLimits, within
 from harness.gpu import evaluate as gpu_evaluate
+from harness.gpu import timing
 from harness.gpu.evaluate import evaluate, run_job
 from harness.gpu.job import DEFAULTS
 from harness.gpu.steps import Stored
@@ -243,8 +244,8 @@ def test_a_crash_in_a_check_that_the_stop_rule_needs_stops_the_test(store, tmp_p
 
 
 def test_the_checks_that_the_stop_rule_needs_run_after_the_outputs_of_both_arms(store, tmp_path, monkeypatch):
-    events, run_case, step_checks = [], gpu_evaluate.run_case, gpu_evaluate.step_checks
-    monkeypatch.setattr(gpu_evaluate, "run_case", lambda arm, case, job: events.append(("run", case.id))
+    events, run_case, step_checks = [], timing.run_case, gpu_evaluate.step_checks
+    monkeypatch.setattr(timing, "run_case", lambda arm, case, job: events.append(("run", case.id))
                         or run_case(arm, case, job))
     monkeypatch.setattr(gpu_evaluate, "step_checks", lambda arm, case, *rest: events.append(("check", case.id))
                         or step_checks(arm, case, *rest))

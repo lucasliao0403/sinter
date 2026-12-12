@@ -25,7 +25,7 @@ from harness.measure_warm import Trials
 
 DRIFT = '''import json, os, sys, time
 from harness.gpu import bench
-from harness.gpu.evaluate import run_case
+from harness.gpu.timing import run_case
 
 minutes = float(sys.argv[1])
 code = bench.load()

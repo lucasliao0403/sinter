@@ -43,11 +43,11 @@ from harness.checks import rule_b
 from harness.compare import Limits, within
 from harness.gpu import held
 from harness.gpu.arm import Arm
-from harness.gpu.evaluate import run_case
 from harness.gpu.job import DEFAULTS, difference
 from harness import keys
 from harness.gpu.session import drop_modules
 from harness.gpu.steps import Stored, loop_check, step_checks
+from harness.gpu.timing import run_case
 from harness.gpu.weights import read_ahead
 from harness.gpu.worker import handle
 from harness.store import LocalStore
