@@ -583,65 +583,100 @@ def paired(best: list[dict] | None, candidate: list[dict]) -> list[tuple[dict | 
     return list(zip(best, candidate)) if best is not None else [(None, run) for run in candidate]
 
 
+Part = tuple[dict, list[str]]  # fields of a decision and its reasons to reject the candidate
+
+
+def correctness(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
+    """Whether the outputs of the practice cases and of the hidden cases are all correct ("correct"), and with step
+    limits how many cases each rule passed ("rules"), with nothing about a single case."""
+    cases = {case["id"]: case for case in result["cases"]}
+    judged = arm_outcomes(result, limits, arm)
+    by_group = {name: [outcome["rule"] for case, outcome in judged.items() if cases[case]["group"] == name]
+                for name in ("practice", "hidden")}
+    ok = {name: None not in rules for name, rules in by_group.items()}
+    made: dict = {"correct": ok}
+    if limits.steps:
+        made["rules"] = {name: {"A": rules.count("A"), "B": rules.count("B"), "failed": rules.count(None)}
+                         for name, rules in by_group.items()}
+    beyond = ", and its single steps do not pass the checks" if limits.steps else ""
+    return made, [f"an output of a {name} case differs from its original{beyond}" for name, good in ok.items()
+                  if not good]
+
+
+def timing(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
+    """The ``speed`` of the hidden kinds. The runs of earlier tests of the same files against the same best count too,
+    and so do their looks."""
+    kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs",
+                                        "processes", "best_processes", "share") if key in row}
+             for row in hidden_report(result, limits, arm)]
+    job = result.get("job", {})
+    look = job.get("first_look", 1) - 1 + (len(result["arms"][arm].get("looks", [])) or 1)
+    made = speed(pool(kinds, job.get("pooled", [])), rule, look)
+    return {"speed": made}, made["reasons"]
+
+
+def load_warmup(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
+    """The seconds of the load, the warm-up and the practice cases, which must stay within the cap."""
+    cases = {case["id"]: case for case in result["cases"]}
+    candidate = result["arms"][arm]
+    seconds = candidate["load_seconds"] + candidate.get("warmup_seconds", 0.0) \
+        + sum(run["seconds"] for run in candidate["runs"] if cases[run["case"]]["group"] == "practice")
+    ok = seconds <= rule.load_warmup_cap_s
+    return {"load_warmup": {"seconds": seconds, "ok": ok}}, [] if ok else ["load plus warmup is over the cap"]
+
+
+def memory_use(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
+    """The peak GPU memory of the candidate against that of the best (``memory``)."""
+    times = stored_times(result)
+    made = memory([times] if times else result["arms"]["best"]["runs"], result["arms"][arm]["runs"], rule)
+    if made["ok"]:
+        return {"memory": made}, []
+    gib = lambda name: made[name] / 2**30
+    return {"memory": made}, [f"the peak GPU memory is {gib('candidate_bytes'):.1f} GiB, more than "
+                              f"{1 + rule.more_memory:.2f} times the {gib('best_bytes'):.1f} GiB of the best"]
+
+
+def stopped_early(result: dict, limits: Limits, rule: Rule, arm: str) -> Part:
+    """A test that stopped early is never kept."""
+    if not (stopped := result["arms"][arm].get("stopped")):
+        return {}, []
+    where = "the quick stage" if stopped["stage"] == "quick" else f"{stopped['kinds']} of {stopped['of']} kinds"
+    return {}, [f"the test stopped after {where}: {stopped['why']}"]
+
+
+def candidate_failure(candidate: dict) -> dict:
+    """The reason and the error of a candidate that failed. An error on a hidden case can show the case, so it is
+    left out."""
+    where = candidate["failed_in"]
+    made = {"reasons": [f"the candidate failed ({candidate['status']}) during {where}"]}
+    return made | ({"candidate_error": candidate["error"]} if where != "hidden" else {})
+
+
+def same_cases(best: list[dict], candidate: list[dict]) -> bool:
+    """Whether the runs of the two arms are of the same cases in one order."""
+    return len(best) == len(candidate) and all(b["case"] == c["case"] for b, c in zip(best, candidate))
+
+
 def decide(result: dict, limits: Limits, rule: Rule = Rule(), arm: str = "candidate") -> dict:
     """The verdict on one arm of the result, against the arm "best", or in one arm against the stored times of the
-    best."""
+    best. The candidate is kept when no part of the decision gives a reason to reject it."""
     if "harness_error" in result:
         return {"verdict": "error", "reasons": ["the harness failed"]}
     times = stored_times(result)
     best, candidate = result["arms"].get("best"), result["arms"][arm]
     if not times and best["status"] != "ok":
         return {"verdict": "error", "reasons": [f"the current best failed: {best['status']}"]}
-    cases = {case["id"]: case for case in result["cases"]}
     decision = {"verdict": "rejected", "reasons": [], "practice": practice_report(result, limits, arm)}
     if times or result.get("job", {}).get("rounds"):
         decision["one_arm"] = "alternated" if result["job"].get("rounds") else "stored"
     if candidate["status"] != "ok":
-        where = candidate["failed_in"]
-        decision["reasons"].append(f"the candidate failed ({candidate['status']}) during {where}")
-        if where != "hidden":  # an error on a hidden case can show the case
-            decision["candidate_error"] = candidate["error"]
-        return decision
-
-    pairs = paired(None if times else best["runs"], candidate["runs"])  # the arms ran the same cases in one order
-    if not times and (len(best["runs"]) != len(candidate["runs"]) or any(b["case"] != c["case"] for b, c in pairs)):
+        return decision | candidate_failure(candidate)
+    if not times and not same_cases(best["runs"], candidate["runs"]):
         return {"verdict": "error", "reasons": ["the arms did not run the same cases"]}
-    group = lambda run: cases[run["case"]]["group"]
-    judged = arm_outcomes(result, limits, arm)
-    by_group = {name: [outcome["rule"] for case, outcome in judged.items() if cases[case]["group"] == name]
-                for name in ("practice", "hidden")}
-    ok = {name: None not in rules for name, rules in by_group.items()}
-    decision["correct"] = ok
-    if limits.steps:  # how many cases each rule passed, with nothing about a single case
-        decision["rules"] = {name: {"A": rules.count("A"), "B": rules.count("B"), "failed": rules.count(None)}
-                             for name, rules in by_group.items()}
-    for name in ("practice", "hidden"):
-        if not ok[name]:
-            beyond = ", and its single steps do not pass the checks" if limits.steps else ""
-            decision["reasons"].append(f"an output of a {name} case differs from its original{beyond}")
-
-    kinds = [{key: row[key] for key in ("kind", "size", "best_s", "candidate_s", "best_runs", "candidate_runs",
-                                        "processes", "best_processes", "share") if key in row}
-             for row in hidden_report(result, limits, arm)]
-    # The runs of earlier tests of the same files against the same best count too, and so do their looks.
-    job = result.get("job", {})
-    first = job.get("first_look", 1)
-    decision["speed"] = speed(pool(kinds, job.get("pooled", [])), rule,
-                              first - 1 + (len(candidate.get("looks", [])) or 1))
-    decision["reasons"] += decision["speed"]["reasons"]
-    warmup = candidate["load_seconds"] + candidate.get("warmup_seconds", 0.0) \
-        + sum(c["seconds"] for _, c in pairs if group(c) == "practice")
-    decision["load_warmup"] = {"seconds": warmup, "ok": warmup <= rule.load_warmup_cap_s}
-    if not decision["load_warmup"]["ok"]:
-        decision["reasons"].append("load plus warmup is over the cap")
-    decision["memory"] = memory([times] if times else best["runs"], candidate["runs"], rule)
-    if not decision["memory"]["ok"]:
-        gib = lambda name: decision["memory"][name] / 2**30
-        decision["reasons"].append(f"the peak GPU memory is {gib('candidate_bytes'):.1f} GiB, more than "
-                                   f"{1 + rule.more_memory:.2f} times the {gib('best_bytes'):.1f} GiB of the best")
-    if stopped := candidate.get("stopped"):  # a test that stopped early is never kept
-        where = "the quick stage" if stopped["stage"] == "quick" else f"{stopped['kinds']} of {stopped['of']} kinds"
-        decision["reasons"].append(f"the test stopped after {where}: {stopped['why']}")
+    for part in (correctness, timing, load_warmup, memory_use, stopped_early):
+        fields, reasons = part(result, limits, rule, arm)
+        decision |= fields
+        decision["reasons"] += reasons
     if not decision["reasons"]:
         decision["verdict"] = "kept"
     return decision
