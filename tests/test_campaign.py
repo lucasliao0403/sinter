@@ -706,7 +706,7 @@ def test_a_project_runs_past_four_steps_and_goes_on_after_a_kept_test(campaign, 
                     "out['tested'] = run('.harness/bin/test', '1', 'blur each row once')")
     assert "Verdict: kept." in kept["tested"] and "# step 5" in kept["source"]
     assert project["status"] == "open" and project["kept"] and project["step"] == 6 and campaign.state["kept"] == 1
-    assert "# step 5" in (campaign.workspace / "fakemodel.py").read_text() and campaign.open_project() is project
+    assert "# step 5" in (campaign.workspace / "fakemodel.py").read_text() and campaign.projects.open() is project
     ended = scripted(campaign, tmp_path, "out['start'] = source.read_text()\n"
                      "out['empty'] = run('.harness/bin/end-project')\n"
                      "out['ended'] = run('.harness/bin/end-project', 'the plan is done')")
@@ -715,7 +715,7 @@ def test_a_project_runs_past_four_steps_and_goes_on_after_a_kept_test(campaign, 
     assert "if True" in ended["start"] and "Say why" in ended["empty"]
     assert "Project 'one pass' is closed. A test of it was kept." in ended["ended"]
     assert project["status"] == "kept" and project["reason"] == "the plan is done" and project["step"] == 6
-    assert campaign.state["streak"] == 0 and not campaign.open_project()
+    assert campaign.state["streak"] == 0 and not campaign.projects.open()
     scripted(campaign, tmp_path, "pass")
     assert "# The open project" not in (campaign.folder / "sessions" / "008.briefing.md").read_text()
     assert campaign.state["streak"] == 1
@@ -738,7 +738,7 @@ def test_a_project_whose_checkpoints_fail_is_closed_as_one_failure(campaign, tmp
 
 def test_a_project_at_its_step_limit_counts_as_one_failure(campaign, tmp_path, monkeypatch):
     campaign.state["caps"]["max_failures_in_a_row"] = 10
-    monkeypatch.setattr("harness.campaign.STEPS_PER_PROJECT", 2)
+    monkeypatch.setattr("harness.projects.STEPS_PER_PROJECT", 2)
     step(campaign, tmp_path, 1, "run('.harness/bin/project', 'first', 'a plan')")
     monkeypatch.setattr("harness.campaign.RETRY_S", 0)
     campaign.session(arguments=ends(is_error=True, result="limit"))
@@ -747,7 +747,7 @@ def test_a_project_at_its_step_limit_counts_as_one_failure(campaign, tmp_path, m
     (first,) = campaign.state["projects"]
     assert first["status"] == "closed" and "used its 2 steps" in first["reason"] and campaign.state["streak"] == 1
     campaign.session(arguments=ends())  # an ordinary session again
-    assert campaign.state["streak"] == 2 and not campaign.open_project()
+    assert campaign.state["streak"] == 2 and not campaign.projects.open()
 
 
 def test_a_new_project_closes_the_open_one_as_one_failure(campaign, tmp_path):
