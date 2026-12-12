@@ -2,12 +2,13 @@
 
 import json
 import os
-import select
 import subprocess
 import sys
 import time
 from functools import cache
 from pathlib import Path
+
+from harness.gpu.replies import ENDED, LATE, Replies
 
 HARNESS_ROOT = Path(__file__).resolve().parent.parent.parent
 SECRET_PREFIXES = ("AWS_", "MODAL_", "HF_", "BENCH_", "HARNESS_")  # never passed to the code under test
@@ -171,7 +172,7 @@ class Arm:
                 command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, pass_fds=[write_fd], env=env,
                 cwd=self.out, **identity)
         os.close(write_fd)
-        self.pending = b""
+        self.replies = Replies(self.reply_fd)
 
     def request(self, message: dict, timeout: float) -> dict | None:
         """The worker's answer, or None when the arm has failed. A failed arm is stopped and stays failed."""
@@ -182,20 +183,13 @@ class Arm:
             self.process.stdin.flush()
         except (OSError, ValueError):  # ValueError: the arm was stopped
             return self.fail("crash", "the process exited")
-        deadline = time.monotonic() + timeout
-        while b"\n" not in self.pending:
-            ready, _, _ = select.select([self.reply_fd], [], [], max(0.0, deadline - time.monotonic()))
-            if not ready:
-                return self.fail("timeout", f"no answer in {timeout:.0f} s")
-            chunk = os.read(self.reply_fd, 65536)
-            if not chunk:
-                return self.fail("crash", "the process exited")
-            self.pending += chunk
-        line, _, self.pending = self.pending.partition(b"\n")
-        try:
-            answer = json.loads(line)
-        except ValueError:
-            return self.fail("crash", f"a reply that is not JSON: {line[:200]!r}")
+        answer, why = self.replies.next(time.monotonic() + timeout)
+        if why == LATE:
+            return self.fail("timeout", f"no answer in {timeout:.0f} s")
+        if why == ENDED:
+            return self.fail("crash", "the process exited")
+        if why:
+            return self.fail("crash", why)
         if "error" in answer:
             return self.fail("crash", answer["error"])
         return answer
