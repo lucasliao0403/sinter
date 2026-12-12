@@ -150,7 +150,7 @@ def test_a_scratch_run_that_waits_for_the_gpu_says_at_once_what_runs_there(campa
     import threading
     import time
     from harness import machine
-    from harness.campaign import wait_text
+    from harness.texts import wait_text
 
     monkeypatch.setenv(machine.DATA_ENV, str(campaign.folder / "data"))
     (campaign.workspace / "scratch").mkdir()
