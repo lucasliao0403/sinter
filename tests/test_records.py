@@ -4,7 +4,7 @@ import time
 import pytest
 
 from harness import keys
-from harness.records import attempts, load_state, record_spend, spend, write_attempt
+from harness.records import all_correct, attempts, gain, load_state, record_spend, spend, write_attempt
 from harness.store import LocalStore
 
 
@@ -37,3 +37,10 @@ def test_a_state_keeps_its_runs_per_case_and_an_older_one_takes_those_of_this_pr
     assert load_state(json.dumps({"sessions": 1})) == {"sessions": 1, "quick_repeats": 2, "timed_passes": 5}
     kept = {"sessions": 1, "quick_repeats": 1, "timed_passes": 1}
     assert load_state(json.dumps(kept)) == kept
+
+
+def test_the_gain_and_the_correctness_of_an_attempt_read_from_its_decision():
+    tested = {"decision": {"speed": {"improvement": 0.03}, "correct": {"practice": True, "hidden": False}}}
+    assert gain(tested) == 0.03 and all_correct(tested) is False
+    assert gain({"decision": {}}) is None and all_correct({"decision": {}}) is None and all_correct({}) is None
+    assert all_correct({"decision": {"correct": {"practice": True, "hidden": True}}}) is True

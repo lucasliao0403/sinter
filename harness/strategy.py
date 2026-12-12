@@ -8,6 +8,8 @@ attempt that works on a direction names it as ``<list>.<direction>``, for exampl
 import re
 from collections import Counter
 
+from harness.records import all_correct, gain
+
 FILE = "directions.md"
 FIELDS = ("What", "Where the time is", "Expected gain", "Why not done yet", "Risk", "Sessions")
 LIMITS = (2, 8)  # the fewest and the most directions in one list
@@ -49,8 +51,8 @@ def entry(number: int, session: int, text: str) -> dict:
 
 
 def outcome(record: dict) -> str:
-    gain = record.get("decision", {}).get("speed", {}).get("improvement")
-    return f"{record['verdict']} ({gain:+.1%})" if gain is not None else record["verdict"]
+    gained = gain(record)
+    return f"{record['verdict']} ({gained:+.1%})" if gained is not None else record["verdict"]
 
 
 def progress(listed: dict, records: list[dict], projects: list[dict] = ()) -> str:
@@ -75,18 +77,17 @@ def pattern(records: list[dict], min_effect: float) -> str:
         return "No attempts yet."
     kinds, close = Counter(), []
     for record in recent:
-        speed = record.get("decision", {}).get("speed", {})
-        gain, bar = speed.get("improvement"), speed.get("needed", min_effect)
+        gained, bar = gain(record), record.get("decision", {}).get("speed", {}).get("needed", min_effect)
         if record["verdict"] != "rejected":
             kinds[record["verdict"]] += 1
-        elif any("differs from its original" in reason for reason in record["reasons"]):
+        elif all_correct(record) is False:
             kinds["rejected with a wrong output"] += 1
-        elif gain is None:
+        elif gained is None:
             kinds["rejected with no time, since the code failed"] += 1
-        elif abs(gain) < bar:
+        elif abs(gained) < bar:
             kinds["rejected within the noise bar of its test"] += 1
-            close.append(gain)
-        elif gain < 0:
+            close.append(gained)
+        elif gained < 0:
             kinds["rejected, slower by more than the noise bar of its test"] += 1
         else:
             kinds["rejected although faster than the noise bar of its test, for another reason"] += 1

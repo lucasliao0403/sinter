@@ -13,6 +13,7 @@ from harness.adapter import TARGETS, Target, load_target
 from harness.workload import DEFAULT, definition, practice_cases, shares
 from harness.compare import Limits
 from harness.install import gpu_python
+from harness.records import gain
 from harness.config import GRACE_S, SESSION_S, PROJECT_MISSES, SCRATCH_SECONDS, STEPS_PER_PROJECT, gpu_type
 from harness.verdict import Rule, look_z
 
@@ -292,8 +293,9 @@ def attempt_log(records: list[dict]) -> str:
                          for record in old)
         lines.append(f"{len(old)} older attempts: " + ", ".join(f"{n} {what}" for what, n in counts.most_common()))
     for record in recent:
-        gain = record.get("decision", {}).get("speed", {}).get("improvement")
-        detail = f"{gain:+.1%} faster" if record["verdict"] == "kept" and gain is not None else "; ".join(record["reasons"])
+        gained = gain(record)
+        detail = (f"{gained:+.1%} faster" if record["verdict"] == "kept" and gained is not None
+                  else "; ".join(record["reasons"]))
         note = f" Note: {record['special_note']}" if record.get("special_note") else ""
         step = f" (step {record['step']} of a project)" if record.get("project") else ""
         lines.append(f"- {record['id']} {record['verdict']}{step}: {record['hypothesis']} [{detail}]{note}")

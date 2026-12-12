@@ -29,7 +29,7 @@ from harness.config import (AGENT_EFFORT, AGENT_MODEL, GRACE_S, SESSION_S, PROJE
 from harness.machine import Turn
 from harness.evaluation import alternated, base_job, evaluation_job, limits, read_result, times_key
 from harness.profiler import comparison, kinds_table, profile_job, read_profiles, read_test_profiles, summary
-from harness.records import attempts, load_state, new_id, record_spend, write_attempt
+from harness.records import all_correct, attempts, load_state, new_id, record_spend, write_attempt
 from harness.store import open_store
 from harness.verdict import (Rule, decide, hidden_report, kind_table, measured, memory, practice_report,
                              stored_times, times_of)
@@ -778,8 +778,7 @@ class Campaign:
         self.start_step()
         if last:
             project["last"] = last["id"]
-        correct = lambda record: all((record.get("decision", {}).get("correct") or {"none": False}).values())
-        if any(verdict in ("checkpoint", "kept") or (verdict == "rejected" and correct(record))
+        if any(verdict in ("checkpoint", "kept") or (verdict == "rejected" and all_correct(record))
                for verdict, record in zip(verdicts, records)):
             project["misses"] = 0
         elif not verdicts or any(verdict != "error" for verdict in verdicts):  # a harness failure is no fault
