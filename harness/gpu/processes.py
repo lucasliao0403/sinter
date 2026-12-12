@@ -6,6 +6,7 @@ import os
 import signal
 import time
 from pathlib import Path
+from typing import Callable
 
 SCRATCH_USER = 65533  # no account: the code of an arm runs as another user, whose processes this user cannot reach
 SCRATCH_NAME = "scratch"  # the name of SCRATCH_USER in the variables of its processes, which a library reads
@@ -68,32 +69,30 @@ def send(pids, number: int) -> None:
             pass
 
 
+def send_while(find: Callable[[], set[int]], number: int) -> set[int]:
+    """Sends ``number`` to the processes that ``find`` returns, and again after a short wait while it finds any, at
+    most ``ROUNDS`` times, so that it reaches those that start meanwhile. Returns every process it sent it to."""
+    sent = set()
+    for _ in range(ROUNDS):
+        if not (left := find()):
+            break
+        send(left, number)
+        sent |= left
+        time.sleep(0.01)
+    return sent
+
+
 def stop_all(user: int) -> set[int]:
     """Stops every running process of ``user``, also those that start while it does. Returns those it stopped."""
-    stopped = set()
-    for _ in range(ROUNDS):
-        if not (left := running(user)):
-            break
-        send(left, signal.SIGSTOP)
-        stopped |= left
-        time.sleep(0.01)
-    return stopped
+    return send_while(lambda: running(user), signal.SIGSTOP)
 
 
 def end_all(user: int) -> None:
     """Ends every process of ``user``, also those that are stopped and those that start while it does."""
-    for _ in range(ROUNDS):
-        if not (left := {pid for pid, state in of_user(user).items() if state not in ("Z", "X")}):
-            return
-        send(left, signal.SIGKILL)
-        time.sleep(0.01)
+    send_while(lambda: {pid for pid, state in of_user(user).items() if state not in ("Z", "X")}, signal.SIGKILL)
 
 
 def end_running(user: int) -> None:
     """Ends every running process of ``user``. A stopped process is left as it is: it belongs to a warm session
     (``harness.gpu.warm``) that waits for its next script."""
-    for _ in range(ROUNDS):
-        if not (left := running(user)):
-            return
-        send(left, signal.SIGKILL)
-        time.sleep(0.01)
+    send_while(lambda: running(user), signal.SIGKILL)

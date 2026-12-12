@@ -28,7 +28,7 @@ from pathlib import Path
 
 from harness.gpu import snapshot
 from harness.gpu.arm import confined, machine_root
-from harness.gpu.processes import ROUNDS, SCRATCH_USER, alive, end_running, naming, send, stop_all
+from harness.gpu.processes import SCRATCH_USER, alive, end_running, naming, send, send_while, stop_all
 
 LATE = "the script reached its time limit"  # why a session ends with a script that runs too long
 FOLDER = re.compile(r"sinter-warm-(?P<harness>\d+)-.+")  # the name of a session's folder in the temporary folder
@@ -45,11 +45,7 @@ def end_abandoned() -> None:
     user = SCRATCH_USER if machine_root() else os.getuid()
     for folder in Path(tempfile.gettempdir()).glob("sinter-warm-*"):
         if (match := FOLDER.fullmatch(folder.name)) and not alive(int(match["harness"])):
-            for _ in range(ROUNDS):
-                if not (left := naming(user, folder)):
-                    break
-                send(left, signal.SIGKILL)
-                time.sleep(0.01)
+            send_while(lambda: naming(user, folder), signal.SIGKILL)
             shutil.rmtree(folder, ignore_errors=True)
 
 
