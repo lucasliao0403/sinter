@@ -20,6 +20,7 @@ from pathlib import Path
 
 from harness import machine
 from harness.config import store_uri
+from harness.errors import entry
 from harness.measure_warm import Trials
 
 DRIFT = '''import json, os, sys, time
@@ -57,6 +58,7 @@ def summary(runs: dict[str, list[list[float]]], minutes: float, windows: int) ->
     return found
 
 
+@entry
 def main(argv: list[str] | None = None) -> dict:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--target", required=True)

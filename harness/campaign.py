@@ -25,6 +25,7 @@ from harness import agent, backends, kb, strategy, workspace
 from harness.adapter import load_target
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
+from harness.errors import HarnessError
 from harness.config import (AGENT_EFFORT, AGENT_MODEL, GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, ROUNDS,
                             SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, gpu_type)
 from harness.machine import Turn
@@ -1201,10 +1202,10 @@ class Campaign:
             self.local.held, self.local.notes, self.local.request, self.evaluated = True, [], path.stem, None
             try:
                 text, code = self.answer(json.loads(path.read_text()))
+            except (HarnessError, SystemExit) as error:  # a failure with a message for the user
+                text, code = f"The harness failed: {error}", 1
             except Exception as error:  # the agent gets an answer in every case, so its command never hangs
                 text, code = f"The harness failed: {error!r}", 1
-            except SystemExit as error:  # library code that stops the harness, with a message for the user
-                text, code = f"The harness failed: {error}", 1
             finally:
                 self.local.held = False
             text = "\n".join(self.notes + [text])

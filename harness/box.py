@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 
 from harness.config import AWS_KEYS, MODAL_PREFIX, WEIGHTS_VOLUME, modal_name
+from harness.errors import entry
 from harness.hosts import CLAUDE_CODE, LOGIN_SECRET, MAX_SANDBOX_S
 from harness.runners import modal_app
 
@@ -81,6 +82,7 @@ def stop(sandbox_id: str) -> None:
     print(f"stopped {sandbox_id}")
 
 
+@entry
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--gpu", default="L40S")

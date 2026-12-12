@@ -112,6 +112,7 @@ import numpy as np
 from harness import machine
 from harness.adapter import TARGETS, Target, load_target
 from harness.config import gpu_type
+from harness.errors import HarnessError, entry
 from harness.workload import DEFAULT, cases_folder, practice_cases
 from harness.cases import Case, loads
 from harness.compare import Limits, within
@@ -1063,7 +1064,7 @@ def run_locked(job: dict, workdir: Path) -> None:
     started = time.time()
     SPENT.clear()
     result = {"job": {key: value for key, value in job.items() if key != "store"}, "started": started}
-    stop = None  # a Ctrl-C or an exit, raised again once the result is written
+    stop = None  # a Ctrl-C, an exit or a HarnessError, raised again once the result is written
     try:
         if job.get("gpu", "cpu") != "cpu":
             check_gpu(job)
@@ -1074,7 +1075,7 @@ def run_locked(job: dict, workdir: Path) -> None:
         result["cases"] = [{"id": c.id, "group": c.group, "kind": c.kind} | c.params for c in cases]
     except BaseException as error:  # any failure is recorded, so that the caller never waits for a missing file
         result["harness_error"] = traceback.format_exc()
-        stop = None if isinstance(error, Exception) else error
+        stop = None if isinstance(error, Exception) and not isinstance(error, HarnessError) else error
     if machine_root():  # a process that the code under test left behind, also one that left its process group
         end_all(UNPRIVILEGED)
     read_weights()
@@ -1085,6 +1086,7 @@ def run_locked(job: dict, workdir: Path) -> None:
         raise stop
 
 
+@entry
 def main() -> None:
     jobs = json.loads(Path(sys.argv[1]).read_text())
     for job in jobs if isinstance(jobs, list) else [jobs]:

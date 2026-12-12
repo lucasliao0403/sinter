@@ -19,6 +19,7 @@ from harness.adapter import TARGETS, load_target, names, option_text, starting_c
 from harness.campaign import Campaign, pending_stop, scratch, stop_key
 from harness.compare import Limits
 from harness.config import CAMPAIGNS, ROUNDS, load_env, store_uri
+from harness.errors import entry
 from harness.export import code_patches, export_branch
 from harness.gpu.arm import isolation_warning, unreadable, unreadable_message
 from harness.evaluation import alternated, evaluation_job, limits, limits_key, originals_job, read_result
@@ -444,6 +445,7 @@ def export(args) -> None:
     print(evidence(current.state, current.store))
 
 
+@entry
 def main(argv: list[str] | None = None) -> None:
     load_env()
     parser = argparse.ArgumentParser(prog="sinter", description=__doc__,

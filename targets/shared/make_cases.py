@@ -15,6 +15,7 @@ printed, so no person and no agent has seen the hidden workloads.
 import secrets
 
 from harness.cases import GROUPS, Case
+from harness.errors import entry
 from targets.shared import command
 
 Kind = tuple[str, int, int, int, str]
@@ -36,5 +37,6 @@ def table(kinds: list[Kind]) -> str:
     return "\n".join(lines)
 
 
+@entry
 def main(target: str, kinds: list[Kind], argv: list[str] | None = None) -> None:
     command.main(target, lambda groups, avoid: draw(kinds, groups), lambda: table(kinds), argv, again=True)  # no prompts
