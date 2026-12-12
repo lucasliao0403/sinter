@@ -48,7 +48,7 @@ class Rule:
     extra_seconds: float = 240.0
     reach_chance: float = 0.1
     # A test in one arm compares the candidate's runs with runs of the best timed earlier, in processes of their own,
-    # so a drift of the machine over time no longer moves both alike. The uncertainty of its mean gain gets this
+    # so a drift of the machine between the two timings does not cancel. The uncertainty of its mean gain gets this
     # allowance for a drift of the mean time, in quadrature. One process of the starting code of FLUX 3 Image Klein on
     # an AWS L40S drifted from its first 5 minutes by 0.2 to 0.4% typically, and by up to 0.78%, over 30 minutes.
     drift: float = 0.004

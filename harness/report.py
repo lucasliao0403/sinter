@@ -5,7 +5,7 @@ running has no final measurement, and its report says so. A running campaign sav
 session, but its runs and attempts reach the store as they happen. The report counts only the runs that started
 before the last save, so that every number comes from that save, and names the newer runs apart.
 
-A run belongs to the campaign that its job names. A run from before jobs named their campaign belongs to it when it
+A run belongs to the campaign that its job names. A run whose job names no campaign belongs to it when it
 started between the creation of the campaign and its last save.
 """
 
@@ -30,7 +30,7 @@ ENDS = ("kept", "closed", "open")  # how a project ends, or that it is open
 
 
 def named(counts: Counter, names: tuple[str, ...]) -> str:
-    """The counts of ``names``, then of any other name that an older campaign stored, such as "abandoned"."""
+    """The counts of ``names``, then of any other name that ``counts`` holds, such as "abandoned"."""
     return ", ".join(f"{counts[name]} {name}" for name in [*names, *sorted(set(counts) - set(names))])
 
 
@@ -272,7 +272,7 @@ def rejected_lines(records: list[dict]) -> list[str]:
 
 def long_summary(state: dict) -> list[str]:
     """The strategy sessions, the lists of directions and the projects of a campaign, from its state. Any session
-    may store a list. Older states do not name their strategy sessions."""
+    may store a list. A state without "strategy_sessions" names none."""
     lists, projects = state.get("strategies") or [], state.get("projects") or []
     counted = lambda what, numbers: f"{len(numbers)} {what}" + (
         f", in sessions {', '.join(map(str, numbers))}" if numbers else "")
