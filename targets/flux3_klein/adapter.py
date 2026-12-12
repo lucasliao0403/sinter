@@ -20,18 +20,16 @@ with its seed. The single steps of such a case run image by image, and its state
 """
 
 import os
-import time
 from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 
-from harness.adapter import Target as Base, seeds, stacked, unstacked
+from harness.adapter import seeds, stacked, unstacked
 from harness.cases import Case
+from targets.shared.image import WEIGHTS_ENV, ImageModel, size
 
 MODEL, STEPS = "distilled", 16
-WARM_STEPS = 2  # the first step records what a shape needs, and the second step uses it
-WEIGHTS_ENV = "WEIGHTS_DIR"  # the folder that holds flux-3-image-klein/
 WATCHED = (("text_encode", "text_encoder", "encode"), ("decode", "autoencoder", "decode"))
 
 
@@ -58,12 +56,9 @@ def no_fill_of_copies(torch):
         initialization.normal_ = fill
 
 
-def size(case: Case) -> tuple[int, int]:
-    """The width and the height of the image of ``case``."""
-    return case.params["width"], case.params["height"]
-
-
-class Target(Base):
+class Target(ImageModel):
+    watched = ("text_encode", "decode")
+    warm_steps = 2  # the first step records what a shape needs, and the second step uses it
 
     def import_paths(self, code_dir: Path) -> list[Path]:
         return [code_dir / "src"]
@@ -79,41 +74,19 @@ class Target(Base):
             self.pipeline = Pipeline(dits, str(root / "text_encoder"), str(root / "ae.safetensors"))
         self.spans, self.total = {}, 0.0
         for stage, owner, method in WATCHED:
-            self._watch(stage, getattr(self.pipeline, owner, None), method)
+            self.watch(stage, getattr(self.pipeline, owner, None), method)
 
-    def _watch(self, stage: str, owner, method: str) -> None:
-        """Times one method of the pipeline. A candidate that removes the method loses the stage times only."""
-        inner = getattr(owner, method, None)
-        if inner is None:
-            return
+    def maker(self):
+        return self.pipeline
 
-        def timed(*args, **kwargs):
-            self.sync()
-            start = time.perf_counter()
-            with self.torch.profiler.record_function(f"stage:{stage}"):
-                result = inner(*args, **kwargs)
-                self.sync()
-            self.spans[stage] = self.spans.get(stage, 0.0) + time.perf_counter() - start
-            return result
+    def one(self, case: Case, seed: int, steps: int = STEPS):
+        return self.pipeline.generate(MODEL, case.prompt, [], *size(case), steps, None, seed)
 
-        setattr(owner, method, timed)
+    def many(self, case: Case, steps: int = STEPS) -> list:
+        return self.pipeline.generate_batch(MODEL, case.prompt, *size(case), steps, None, seeds(case))
 
-    def images(self, case: Case, steps: int) -> list:
-        """The images of ``case``, made with ``steps`` steps: in one call when the code can, and else one by one."""
-        many = getattr(self.pipeline, "generate_batch", None)
-        if many and len(seeds(case)) > 1:
-            return list(many(MODEL, case.prompt, *size(case), steps, None, seeds(case)))
-        return [self.pipeline.generate(MODEL, case.prompt, [], *size(case), steps, None, seed) for seed in seeds(case)]
-
-    def generate(self, case: Case) -> np.ndarray:
-        self.torch.cuda.reset_peak_memory_stats()
-        self.spans = {}
-        self.sync()
-        start = time.perf_counter()
-        images = self.images(case, STEPS)
-        self.sync()
-        self.total = time.perf_counter() - start
-        return stacked([np.asarray(image.convert("RGB")) for image in images])
+    def pixels(self, image) -> np.ndarray:
+        return np.asarray(image.convert("RGB"))
 
     def steps(self, case: Case) -> int:
         return STEPS if hasattr(self.pipeline, "step") else 0
@@ -130,10 +103,6 @@ class Target(Base):
         return stacked([np.asarray(self.pipeline.decode(self.torch.from_numpy(one).to("cuda"), *size(case))
                                    .convert("RGB")) for one in unstacked(case, state)])
 
-    def warm(self, case: Case) -> None:
-        self.images(case, WARM_STEPS)
-        self.sync()
-
     def profile(self, case: Case, trace_path: str | None) -> dict:
         """Each call of the DiT is one occurrence of the stage "step", when the pipeline still calls it from
         ``Pipeline.dits``. The DiT itself is not changed, so a compiled DiT does not compile again."""
@@ -148,23 +117,6 @@ class Target(Base):
             return profile(lambda: self.generate(case), self.sync, trace_path, rest="other")
         finally:
             dits[MODEL] = dit
-
-    def sync(self) -> None:
-        self.torch.cuda.synchronize()
-
-    def stage_seconds(self) -> dict[str, float]:
-        if set(self.spans) != {"text_encode", "decode"}:
-            return {}
-        return self.spans | {"denoise": self.total - sum(self.spans.values())}
-
-    def peak_memory_bytes(self) -> int:
-        return self.torch.cuda.max_memory_allocated()
-
-    def device(self) -> str:
-        return self.torch.cuda.get_device_name(0)
-
-    def release_memory(self) -> None:
-        self.torch.cuda.empty_cache()
 
 
 class Marked:
