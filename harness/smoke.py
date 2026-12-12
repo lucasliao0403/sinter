@@ -14,6 +14,7 @@ from pathlib import Path
 from harness import backends, hosts, strategy
 from harness.campaign import Campaign
 from harness.config import store_uri
+from harness.errors import HarnessError
 from harness.evaluation import originals_job
 from harness.records import attempts, new_id
 from harness.runners import LocalRunner
@@ -35,7 +36,7 @@ def store_for(host: str) -> str:
     fresh folder."""
     if host == "modal-cpu":
         if not (uri := store_uri()).startswith("s3://"):
-            raise SystemExit(f"smoke --host modal-cpu needs a store on S3; the store is {uri}.")
+            raise HarnessError(f"smoke --host modal-cpu needs a store on S3; the store is {uri}.")
         return f"s3://{uri.removeprefix('s3://').partition('/')[0]}/harness-smoke"
     return tempfile.mkdtemp(prefix="harness-smoke-")
 

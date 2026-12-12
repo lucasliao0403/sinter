@@ -4,6 +4,7 @@ import pytest
 
 from harness import install, machine
 from harness.cli import main
+from harness.errors import HarnessError
 
 
 @pytest.fixture
@@ -68,7 +69,7 @@ def test_setup_leaves_the_system_alone_when_not_root(target, monkeypatch, capsys
 
 def test_a_failed_python_step_stops_the_setup_and_marks_nothing_ready(target, monkeypatch):
     monkeypatch.setattr(install, "shell", lambda command, folder: "pip install" in command)
-    with pytest.raises(SystemExit, match="failed at: pip install"):
+    with pytest.raises(HarnessError, match="failed at: pip install"):
         install.install(target)
     assert install.gpu_python(target) is None
 

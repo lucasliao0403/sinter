@@ -17,6 +17,7 @@ from pathlib import Path
 
 from harness import machine
 from harness.adapter import TARGETS, load_target
+from harness.errors import HarnessError
 from harness.runners import DOWNLOAD, for_distro, tool_commands
 
 READY = ".ready"  # written last, when the GPU Python is complete
@@ -44,7 +45,7 @@ def uv() -> str:
     except (ImportError, FileNotFoundError):
         if found := shutil.which("uv"):
             return found
-        raise SystemExit("The setup needs uv: pip install uv")
+        raise HarnessError("The setup needs uv: pip install uv")
 
 
 def python_commands(settings: dict, folder: Path) -> list[str]:
@@ -82,7 +83,7 @@ def shell(command: str, folder: Path) -> int:
 def install(target: str) -> Path:
     """Makes the GPU Python of a target, when it is not there yet, and returns it."""
     if not runtime_file(target).exists():
-        raise SystemExit(f"{target} has no runtime.json: it runs with the harness's own Python and needs no setup.")
+        raise HarnessError(f"{target} has no runtime.json: it runs with the harness's own Python and needs no setup.")
     if found := gpu_python(target):
         print(f"The GPU Python of {target} is there: {found}")
         return found
@@ -91,7 +92,7 @@ def install(target: str) -> Path:
     folder.parent.mkdir(parents=True, exist_ok=True)
     for command in python_commands(settings, folder):
         if shell(command, folder):
-            raise SystemExit(f"The setup failed at: {command}")
+            raise HarnessError(f"The setup failed at: {command}")
     if os.geteuid() == 0:
         missed = [command for command in system_commands(settings) if shell(command, folder)]
     else:
@@ -116,5 +117,5 @@ def weights(target: str, option: str = "") -> Path:
     done = subprocess.run([str(python), "-c", DOWNLOAD, spec["repo"], json.dumps(spec["files"]), str(folder),
                            spec.get("revision", "")])
     if done.returncode:
-        raise SystemExit(f"The download of the weights of {target} failed.")
+        raise HarnessError(f"The download of the weights of {target} failed.")
     return folder

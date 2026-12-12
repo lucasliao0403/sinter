@@ -40,6 +40,7 @@ import numpy as np
 from harness import checks, workspace
 from harness.adapter import TARGETS, Target, load_target, starting_code
 from harness.workload import DEFAULT, practice_cases
+from harness.errors import HarnessError
 from harness.compare import MAX_DIFFERENCE, Limits, StepLimits, within
 from harness.evaluation import base_job, read_result
 from harness.gpu.evaluate import original_key
@@ -62,12 +63,12 @@ def attempt_code(target: str, attempt: str, folder: Path, store) -> Path:
     prefix = f"attempts/{target}/{attempt}"
     record = json.loads(store.get(f"{prefix}/record.json"))
     if not record.get("campaign"):
-        raise SystemExit(f"Attempt {attempt} belongs to no campaign, so the code it was built on is not stored.")
+        raise HarnessError(f"Attempt {attempt} belongs to no campaign, so the code it was built on is not stored.")
     with tempfile.TemporaryDirectory() as parent:
         workspace.restore(Path(parent) / "workspace", store.get(f"campaigns/{record['campaign']}/workspace.bundle"))
         workspace.export(Path(parent) / "workspace", record["parent"], folder)
     if not workspace.apply_diff(folder, store.get(f"{prefix}/change.diff").decode()):
-        raise SystemExit(f"The change of attempt {attempt} does not apply to the commit it was built on.")
+        raise HarnessError(f"The change of attempt {attempt} does not apply to the commit it was built on.")
     return folder
 
 
@@ -101,7 +102,8 @@ def from_attempts(attempts: list[str]) -> list[dict]:
     for given in attempts:
         group, _, attempt = given.partition(":")
         if group not in GROUPS or not attempt:
-            raise SystemExit(f"Give an attempt as <group>:<attempt id>, with a group from {', '.join(GROUPS)}: {given}")
+            raise HarnessError(f"Give an attempt as <group>:<attempt id>, with a group from {', '.join(GROUPS)}: "
+                               f"{given}")
         entries.append({"name": f"attempt-{attempt}", "group": group, "what": f"attempt {attempt}", "attempt": attempt})
     return entries
 
@@ -137,9 +139,9 @@ def run(target: str, runner, workdir: Path, run_id: str, arms_per_job: int = 2, 
         try:
             result = read_result(runner.store, job["out"])
         except Exception as error:
-            raise SystemExit(f"job {job['out']} wrote no result: {error!r}\n{ran.log[-3000:]}")
+            raise HarnessError(f"job {job['out']} wrote no result: {error!r}\n{ran.log[-3000:]}")
         if "harness_error" in result:
-            raise SystemExit(result["harness_error"] + ran.log[-3000:])
+            raise HarnessError(result["harness_error"] + ran.log[-3000:])
         results += [(entry, result) for entry in entries if entry["name"] in job["arms"]]
     return with_baseline(results, [read_result(runner.store, job["out"]) for job in jobs[:1]])
 
