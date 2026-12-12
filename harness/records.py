@@ -12,6 +12,8 @@ import json
 import secrets
 import time
 
+from harness.config import QUICK_REPEATS, TIMED_PASSES
+
 
 def new_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
@@ -26,7 +28,8 @@ def load_state(text: str | bytes) -> dict:
     for entry in state.get("strategies", []) + state.get("handoffs", []) + state.get("projects", []):
         if "iteration" in entry:
             entry["session"] = entry.pop("iteration")
-    return state
+    # A state stored before it held the runs per case takes the numbers of this process.
+    return {"quick_repeats": QUICK_REPEATS, "timed_passes": TIMED_PASSES} | state
 
 
 def record_spend(store, gpu: str, seconds: float, dollars: float, what: list[str]) -> None:

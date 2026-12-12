@@ -23,6 +23,15 @@ def test_a_state_that_counts_iterations_reads_as_sessions():
     stored = {"iterations": 3, "strategies": [{"n": 1, "iteration": 1}], "handoffs": [{"iteration": 2, "text": "t"}],
               "projects": [{"id": "p", "iteration": 3}]}
     state = load_state(json.dumps(stored).encode())
-    assert state == {"sessions": 3, "strategies": [{"n": 1, "session": 1}], "handoffs": [{"session": 2, "text": "t"}],
-                     "projects": [{"id": "p", "session": 3}]}
+    assert state | {"quick_repeats": 0, "timed_passes": 0} == {
+        "sessions": 3, "strategies": [{"n": 1, "session": 1}], "handoffs": [{"session": 2, "text": "t"}],
+        "projects": [{"id": "p", "session": 3}], "quick_repeats": 0, "timed_passes": 0}
     assert load_state(json.dumps(state)) == state
+
+
+def test_a_state_keeps_its_runs_per_case_and_an_older_one_takes_those_of_this_process(monkeypatch):
+    monkeypatch.setattr("harness.records.QUICK_REPEATS", 2)
+    monkeypatch.setattr("harness.records.TIMED_PASSES", 5)
+    assert load_state(json.dumps({"sessions": 1})) == {"sessions": 1, "quick_repeats": 2, "timed_passes": 5}
+    kept = {"sessions": 1, "quick_repeats": 1, "timed_passes": 1}
+    assert load_state(json.dumps(kept)) == kept

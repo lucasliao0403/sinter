@@ -74,6 +74,7 @@ def test_the_output_is_float_scores_and_the_chain_of_its_layers():
 
 def test_the_text_for_the_agent_has_no_words_of_an_image():
     state = {"id": "c", "target": "fake_llm", "gpu": "cpu", "sessions": 0, "streak": 0, "gpu_dollars": 0.0,
+             "quick_repeats": 3, "timed_passes": 3,
              "baseline_s": 0.1, "best_s": 0.1, "kept": 0,
              "caps": {"max_failures_in_a_row": 3, "gpu_dollars": 1.0, "hours": 1.0}}
     page = briefing(state, [], "", limits("fake_llm", "cpu")).split("# Knowledge base pages")[0]

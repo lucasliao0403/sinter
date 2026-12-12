@@ -14,8 +14,7 @@ from harness.adapter import TARGETS, Target, load_target
 from harness.workload import DEFAULT, definition, practice_cases, shares
 from harness.compare import Limits
 from harness.install import gpu_python
-from harness.config import (GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, SCRATCH_SECONDS, STEPS_PER_PROJECT,
-                            TIMED_PASSES, gpu_type)
+from harness.config import GRACE_S, SESSION_S, PROJECT_MISSES, SCRATCH_SECONDS, STEPS_PER_PROJECT, gpu_type
 from harness.verdict import Rule, look_z
 
 RECENT = 12
@@ -429,13 +428,13 @@ def briefing(state: dict, records: list[dict], profile: str, limits: Limits, rul
     notes, target = TARGETS / state["target"] / "agent_notes.md", load_target(state["target"])
     parts = [INSTRUCTIONS.format(gpus=gpus(state["gpu"]), again=AGAIN, alone=ALONE, correct=correctness(limits, target),
                                  output=target.output,
-                                 min_effect=rule.min_effect, noise_z=rule.noise_z, passes=TIMED_PASSES,
+                                 min_effect=rule.min_effect, noise_z=rule.noise_z, passes=state["timed_passes"],
                                  extra=rule.extra_seconds, looks=rule.looks,
                                  z=", ".join(f"{look_z(rule, look):.2f}" for look in range(1, rule.looks + 1)),
                                  worst_kind=rule.worst_kind, more_memory=rule.more_memory, cap=rule.load_warmup_cap_s,
                                  packages=packages(state["target"]), machine=machine(state),
                                  sharing=sharing(state["gpu"], shared),
-                                 repeats=QUICK_REPEATS,
+                                 repeats=state["quick_repeats"],
                                  first_kind=practice_cases(state["target"], state.get("workload", DEFAULT))[0].kind,
                                  hosts=", ".join(SHELL_DOMAINS), directions=strategy.FILE,
                                  notes=notes.read_text() if notes.exists() else "", **timing(state, rule)),
