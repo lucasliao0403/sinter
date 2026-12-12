@@ -28,6 +28,7 @@ import traceback
 from pathlib import Path
 
 from harness.adapter import Target, load_target
+from harness.errors import HarnessError, entry
 from harness.gpu import held
 from harness.gpu.arm import tool_env
 
@@ -64,6 +65,8 @@ def execute(script: Path, stdout: str, stderr: str) -> int:
             code = 0
         except SystemExit as stop:
             code = exit_code(stop.code)
+        except HarnessError as error:
+            code = exit_code(str(error))
         except BaseException:
             traceback.print_exc()
             code = 1
@@ -111,6 +114,7 @@ class Session:
         return {"exit_code": ended, "dropped": held.changed(), "healthy": healthy()}
 
 
+@entry
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", required=True)

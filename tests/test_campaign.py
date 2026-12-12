@@ -14,11 +14,12 @@ from test_caches import CACHING
 from harness import keys, workspace
 from harness.adapter import starting_code
 from harness.backends import claude
-from harness.campaign import STOPPING, Campaign, scratch
+from harness.campaign import STOPPING, Campaign, printed_failure, scratch
 from harness.cases import dumps
 from harness.cli import main
 from harness.compare import Limits
 from harness.config import GPU_DOLLARS_PER_SECOND, ROUNDS
+from harness.errors import HarnessError
 from harness.evaluation import originals_job
 from harness.export import code_patches, export_branch
 from harness.records import attempts
@@ -996,7 +997,7 @@ def test_a_campaign_of_a_workload_tests_its_kinds_weighs_them_and_keeps_it(tmp_p
     assert again.workload == "batched"
     with pytest.raises(SystemExit, match="workload"):
         main(["campaign", "--resume", "fake-1", "--workload", "batched", "--store", str(store.root)])
-    with pytest.raises(SystemExit, match="no workload"):
+    with pytest.raises(HarnessError, match="no workload"):
         Campaign.create(tmp_path / "fake-2", "fake", runner, dict(CAPS), workload="rush")
 
 
@@ -1058,3 +1059,17 @@ def test_a_test_in_one_arm_that_cannot_time_the_best_says_so_and_runs_nothing(ca
     assert report["tested"].startswith("The harness could not time the current best, which a test compares with: "
                                        "no GPU left.") and campaign.tests == 0
     assert campaign.state["best"] == campaign.state["base"]
+
+
+def test_a_failure_that_the_campaign_survives_is_printed(capsys):
+    with printed_failure("save the spend"):
+        raise OSError("disk full")
+    assert capsys.readouterr().out == "could not save the spend: OSError('disk full')\n"
+
+def test_a_bug_in_the_timing_of_the_best_is_raised_and_not_taken_for_a_failed_run(campaign, monkeypatch):
+    def broken():
+        raise KeyError("arms")
+
+    monkeypatch.setattr(campaign, "measure_best", broken)
+    with pytest.raises(KeyError):
+        campaign.timed_best()

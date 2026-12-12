@@ -17,6 +17,7 @@ import numpy as np
 
 from harness.adapter import Target, load_code, load_target
 from harness.cases import Case
+from harness.errors import entry
 from harness.gpu.stacks import sampled
 
 
@@ -81,6 +82,7 @@ STEP_OPS = {
 }
 
 
+@entry
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", required=True)

@@ -12,6 +12,7 @@ from pathlib import Path
 from harness import agent
 from harness.agent import SHELL_DOMAINS
 from harness.config import AGENT_EFFORT, AGENT_MODEL, CAMPAIGNS, ROOT
+from harness.errors import ERROR_TAIL
 from harness.machine import default_store
 
 NAME = "claude"
@@ -106,7 +107,7 @@ def finish(log: Path) -> list[dict]:
     text = agent.transcript(log).read_text(errors="replace")
     rest = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("{")).strip()
     found = results_of(text) or [{"type": "result", "is_error": True,
-                                  "result": rest[-2000:] or "The session ended before it gave a result."}]
+                                  "result": rest[-ERROR_TAIL:] or "The session ended before it gave a result."}]
     log.write_text("".join(json.dumps(event) + "\n" for event in found))
     return [result(event) for event in found]
 
@@ -120,7 +121,7 @@ def outcome_of(text: str) -> dict:
             continue
         if isinstance(found, dict):
             return result(found)
-    return {"is_error": True, "result": text[-2000:], "dollars": 0.0}
+    return {"is_error": True, "result": text[-ERROR_TAIL:], "dollars": 0.0}
 
 
 def result(event: dict) -> dict:

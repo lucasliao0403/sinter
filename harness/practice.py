@@ -11,6 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from harness.errors import entry
 from harness.workload import names, practice_cases
 from harness.keys import original, original_states
 from harness.store import open_store
@@ -40,6 +41,7 @@ def copy(store, target: str, originals: str, folder: Path) -> list[str]:
     return wanted
 
 
+@entry
 def main() -> None:
     uri, target, originals, folder = sys.argv[1:]
     print(len(copy(open_store(uri), target, originals, Path(folder))))

@@ -13,12 +13,14 @@ import secrets
 from harness.adapter import TARGETS
 from harness.cases import GROUPS, Case, dumps, loads
 from harness.config import load_env, store_uri
+from harness.errors import entry
 from harness.machine import default_store
 from harness.runners import LocalRunner, ModalRunner, confirm
 from harness.workload import DEFAULT, hidden_key
 from harness.store import open_store
 
 
+@entry
 def main(target: str, draw, table, argv: list[str] | None = None, again: bool = False,
          modal: str | None = None, workloads: bool = False) -> None:
     """``draw(groups, workload=name, modal=on_modal, avoid=prompts)`` draws a case of each kind of the workload

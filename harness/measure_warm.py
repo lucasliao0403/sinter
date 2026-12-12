@@ -29,6 +29,7 @@ from pathlib import Path
 
 from harness import machine
 from harness.adapter import starting_code
+from harness.errors import ERROR_TAIL, entry
 from harness.evaluation import base_job
 from harness.gpu import snapshot
 from harness.config import store_uri
@@ -189,7 +190,7 @@ class Trials:
         try:
             row |= json.loads(lines[-1])
         except (IndexError, ValueError):
-            row["stderr"] = result.get("stderr", result.get("harness_error", ""))[-2000:]
+            row["stderr"] = result.get("stderr", result.get("harness_error", ""))[-ERROR_TAIL:]
         print(json.dumps(row), flush=True)
         self.rows.append(row)
         return row
@@ -206,6 +207,7 @@ class Trials:
         self.runner.drop_scratch(self.request["campaign"])
 
 
+@entry
 def main(argv: list[str] | None = None) -> list[dict]:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--target", required=True)

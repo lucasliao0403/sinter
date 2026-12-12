@@ -24,6 +24,7 @@ import numpy as np
 
 from harness.cases import Case
 from harness.compare import difference, png
+from harness.errors import HarnessError
 
 TARGETS = Path(__file__).resolve().parent.parent / "targets"
 
@@ -168,7 +169,7 @@ def option_text(name: str, given: list[str]) -> str:
         key, _, value = item.partition("=")
         if key not in target.options:
             known = ", ".join(target.options) or "none"
-            raise SystemExit(f"{name} has no option {key!r}. Its options: {known}.")
+            raise HarnessError(f"{name} has no option {key!r}. Its options: {known}.")
         chosen[key] = target.canonical(key, value)
     return "&".join(f"{key}={value}" for key, value in sorted(chosen.items())
                     if value != target.canonical(key, target.options[key]))

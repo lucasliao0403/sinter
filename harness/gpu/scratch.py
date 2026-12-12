@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 
 from harness.adapter import load_target
+from harness.errors import entry
 from harness.gpu.arm import HARNESS_ROOT, SECRET_PREFIXES, isolated, machine_root, offline, tool_env
 from harness.gpu.place import latest, sync
 from harness.gpu.processes import SCRATCH_NAME, SCRATCH_USER, end_running
@@ -150,6 +151,7 @@ def run(request: dict) -> dict:
     return result
 
 
+@entry
 def main() -> None:
     """Prints the result as the last line, for a runner that reads it from the box."""
     print(json.dumps(run(json.loads(Path(sys.argv[1]).read_text()))))

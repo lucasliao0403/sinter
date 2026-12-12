@@ -25,6 +25,7 @@ from pathlib import Path
 
 from harness.adapter import TARGETS
 from harness.cases import Case, loads
+from harness.errors import HarnessError
 
 DEFAULT = "default"
 
@@ -56,7 +57,7 @@ def definition(target: str, workload: str = DEFAULT) -> dict:
     if path.is_file():
         return json.loads(path.read_text())
     if workload != DEFAULT:
-        raise SystemExit(f"{target} has no workload {workload!r}. Its workloads: {', '.join(names(target))}.")
+        raise HarnessError(f"{target} has no workload {workload!r}. Its workloads: {', '.join(names(target))}.")
     return {"kinds": [{"kind": case.kind, "share": 1} for case in practice_cases(target)]}
 
 
@@ -64,7 +65,7 @@ def shares(target: str, workload: str = DEFAULT) -> dict[str, float]:
     """The share of each kind of a workload, so that they add up to 1."""
     kinds = definition(target, workload)["kinds"]
     if len({str(kind["kind"]) for kind in kinds}) != len(kinds) or not all(kind["share"] > 0 for kind in kinds):
-        raise SystemExit(f"The kinds of workload {workload!r} of {target} must differ, each with a share above 0.")
+        raise HarnessError(f"The kinds of workload {workload!r} of {target} must differ, each with a share above 0.")
     total = sum(kind["share"] for kind in kinds)
     return {str(kind["kind"]): kind["share"] / total for kind in kinds}
 
@@ -74,5 +75,5 @@ def check(target: str, workload: str = DEFAULT) -> None:
     kinds = sorted(shares(target, workload))
     path = cases_folder(target, workload) / "practice.json"
     if not path.is_file() or sorted(case.kind for case in practice_cases(target, workload)) != kinds:
-        raise SystemExit(f"The practice cases of workload {workload!r} of {target} are not one case of each of its "
-                         "kinds. Its make_cases.py draws them.")
+        raise HarnessError(f"The practice cases of workload {workload!r} of {target} are not one case of each of its "
+                           "kinds. Its make_cases.py draws them.")

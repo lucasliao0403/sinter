@@ -10,6 +10,7 @@ from harness import report as campaign_report
 from harness import keys, workspace
 from harness.cli import main
 from harness.config import GPU_DOLLARS_PER_SECOND
+from harness.errors import HarnessError
 from harness.records import attempts, spend
 
 SPY = '''import os, sys
@@ -187,9 +188,10 @@ def test_the_expected_time_of_a_test_is_the_median_of_the_tests_of_its_campaign(
     assert campaign.turn("scratch run 1").expected_s is None
 
 
-def test_a_command_gets_an_answer_when_the_harness_exits(campaign, monkeypatch):
+@pytest.mark.parametrize("error", [HarnessError, SystemExit])
+def test_a_command_gets_an_answer_when_the_harness_exits(campaign, monkeypatch, error):
     def stop(self, paths):
-        raise SystemExit("The user of the code under test cannot read scratch/probe.py.")
+        raise error("The user of the code under test cannot read scratch/probe.py.")
 
     monkeypatch.setattr(type(campaign.runner), "check_readable", stop)
     (campaign.workspace / "scratch").mkdir()

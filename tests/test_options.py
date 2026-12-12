@@ -8,6 +8,7 @@ import pytest
 from harness.adapter import option_text
 from harness.campaign import Campaign
 from harness.cases import dumps
+from harness.errors import HarnessError
 from harness.evaluation import base_job, code_hash, limits, limits_key, originals_job
 from harness.adapter import starting_code
 from harness.runners import LocalRunner
@@ -21,7 +22,7 @@ def test_the_default_selection_of_layers_is_no_option_and_two_ways_to_write_one_
     assert option_text("ergo", ["layers=all"]) == option_text("ergo", ["layers=0-63"]) == "layers=0-63"
     assert option_text("ergo", ["layers=5"]) == "layers=5"
     for wrong in (["layers=60-64"], ["layers=1,3"], ["width=8"]):
-        with pytest.raises(SystemExit):
+        with pytest.raises(HarnessError):
             option_text("ergo", wrong)
 
 

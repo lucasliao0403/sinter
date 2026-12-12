@@ -10,6 +10,7 @@ import base64
 import json
 import shutil
 import statistics
+import subprocess
 import tempfile
 import threading
 import time
@@ -23,6 +24,7 @@ from harness import agent, backends, kb, keys, strategy, workspace
 from harness.adapter import load_target
 from harness.workload import DEFAULT, check, practice_cases
 from harness.briefing import FILE as BRIEFING, briefing, strategy_briefing
+from harness.errors import ERROR_TAIL, LOG_TAIL, HarnessError
 from harness.config import (AGENT_EFFORT, AGENT_MODEL, GRACE_S, SESSION_S, PROJECT_MISSES, QUICK_REPEATS, ROUNDS,
                             SCRATCH_SECONDS, STEPS_PER_PROJECT, STRATEGY_EVERY, TIMED_PASSES, gpu_type)
 from harness.machine import Turn
@@ -55,6 +57,15 @@ def pending_stop(store, state: dict) -> str | None:
         return None
     request = json.loads(store.get(key))["id"]
     return None if request in state.get("stops_handled", []) else request
+
+
+@contextmanager
+def printed_failure(what: str):
+    """Runs the block, and prints a failure in it as "could not <what>", so that the campaign goes on."""
+    try:
+        yield
+    except Exception as error:
+        print(f"could not {what}: {error!r}", flush=True)
 
 
 @contextmanager
@@ -126,6 +137,18 @@ def timings_text(speed: dict, looks: list[dict], rule: Rule, passes: int, one_ar
                    f"kept nor out of reach, it loads {fresh}, times the kinds there, most those whose timings spread "
                    f"most for the time of one run, for at most {rule.extra_seconds:.0f} s with the load, and looks "
                    f"again: {rule.looks} looks at most.")
+
+
+def run_failures() -> tuple[type[Exception], ...]:
+    """The failures of a GPU run or of the store that another try can cure: of a process, the file system, git, Modal
+    and S3, and a run that failed or wrote a broken result. A HarnessError, which needs the user, and a bug, such as a
+    KeyError, are not among them."""
+    import modal
+    from boto3.exceptions import Boto3Error
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    return (OSError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError, modal.exception.Error,
+            Boto3Error, BotoCoreError, ClientError)
 
 
 def harness_failed(result: dict) -> bool:
@@ -244,14 +267,12 @@ class Campaign:
         campaign = self.state["id"]
         self.state["saved"], self.state["saved_at"] = time.strftime("%Y-%m-%d %H:%M:%S"), time.time()
         self.save()
-        try:
+        with printed_failure("save the campaign to the store"):
             self.store.put(keys.bundle(campaign), workspace.bundle(self.workspace))
             for path in (self.folder / "sessions").glob(f"{self.state['sessions']:03d}.*"):  # the last session
                 self.store.put(keys.session(campaign, path.name), path.read_bytes())
             # The state goes last, so that it never names a commit that the stored bundle does not have.
             self.store.put(keys.state(campaign), json.dumps(self.state, indent=1).encode())
-        except Exception as error:
-            print(f"could not save the campaign to the store: {error!r}", flush=True)
 
     SPEND = ("gpu_dollars", "run_dollars", "final_dollars", "scratch_runs", "scratch_seconds", "scratch_dollars")
 
@@ -259,14 +280,12 @@ class Campaign:
         """Brings the GPU spend and the time in the stored state up to date during a session, so that the status
         of a running campaign shows them. The rest of the stored state stays as the last backup left it."""
         key = keys.state(self.state["id"])
-        try:
+        with printed_failure("save the spend to the store"):
             if not self.store.exists(key):
                 return
             stored = json.loads(self.store.get(key))
             stored |= {name: self.state[name] for name in self.SPEND if name in self.state}
             self.store.put(key, json.dumps(stored | {"seconds": self.seconds()}, indent=1).encode())
-        except Exception as error:
-            print(f"could not save the spend to the store: {error!r}", flush=True)
 
     @property
     def notes(self) -> list[str]:
@@ -366,12 +385,10 @@ class Campaign:
         """Whether ``sinter stop --finish`` asked the campaign to end. The store is read at most every STOP_POLL_S."""
         if self.stop_seen is None and time.time() - self.stop_looked >= STOP_POLL_S:
             self.stop_looked = time.time()
-            try:
+            with printed_failure("look for a stop request"):
                 self.stop_id = pending_stop(self.store, self.state)
                 if self.stop_id:
                     self.stop_seen = time.time()
-            except Exception as error:
-                print(f"could not look for a stop request: {error!r}", flush=True)
         return self.stop_seen is not None
 
     def ending(self) -> tuple[str, int] | None:
@@ -429,7 +446,8 @@ class Campaign:
         if arm["failed_in"] == "hidden":
             return "The candidate failed on a hidden case. No detail is given for hidden cases."
         log = self.store.get(f"{out}/logs/candidate.log")[:arm["public_log_bytes"]].decode(errors="replace")
-        return f"The candidate failed ({arm['status']}) during {arm['failed_in']}:\n{arm['error']}\nLog:\n{log[-3000:]}"
+        return (f"The candidate failed ({arm['status']}) during {arm['failed_in']}:\n{arm['error']}\n"
+                f"Log:\n{log[-LOG_TAIL:]}")
 
     def checks(self) -> dict:
         """The single-step checks of the candidate in a test, for a target with step limits on this GPU type."""
@@ -501,7 +519,7 @@ class Campaign:
         try:
             self.measure_best()
             return None
-        except Exception as error:
+        except run_failures() as error:
             print(f"could not time the best: {error!r}", flush=True)
             return (f"The harness could not time the current best, which a test compares with: {error}. This is not a "
                     "fault of your change. Try again.")
@@ -521,7 +539,7 @@ class Campaign:
             result = read_result(self.runner.store, out)
             if "harness_error" in result or result["arms"]["best"]["status"] != "ok":
                 why = result.get("harness_error") or result["arms"]["best"]["error"]
-                raise RuntimeError(f"its run {out} failed: {str(why)[-2000:]}")
+                raise RuntimeError(f"its run {out} failed: {str(why)[-ERROR_TAIL:]}")
             self.keep_times(times_of(result, self.limits, "best"), job, best, out, source, commit)
 
     def keep_times(self, times: dict, job: dict, code: Path, out: str, source: str, commit: str) -> None:
@@ -1080,10 +1098,8 @@ class Campaign:
         state["scratch_dollars"] = state.get("scratch_dollars", 0.0) + run.dollars
         self.save()
         self.store_spend()
-        try:
+        with printed_failure(f"record ${run.dollars:.2f} of scratch spend"):
             record_spend(self.store, run.gpu, run.seconds, run.dollars, [out])
-        except Exception as error:
-            print(f"could not record ${run.dollars:.2f} of scratch spend: {error!r}", flush=True)
 
     def note(self, arguments: list[str]) -> tuple[str, int]:
         text = " ".join(arguments).strip()
@@ -1198,18 +1214,16 @@ class Campaign:
             self.local.held, self.local.notes, self.local.request, self.evaluated = True, [], path.stem, None
             try:
                 text, code = self.answer(json.loads(path.read_text()))
+            except (HarnessError, SystemExit) as error:  # a failure with a message for the user
+                text, code = f"The harness failed: {error}", 1
             except Exception as error:  # the agent gets an answer in every case, so its command never hangs
                 text, code = f"The harness failed: {error!r}", 1
-            except SystemExit as error:  # library code that stops the harness, with a message for the user
-                text, code = f"The harness failed: {error}", 1
             finally:
                 self.local.held = False
             text = "\n".join(self.notes + [text])
             if self.evaluated:
-                try:
+                with printed_failure(f"store the answer of {self.evaluated}"):
                     self.store.put(keys.answer(self.evaluated), text.encode())
-                except Exception as error:
-                    print(f"could not store the answer of {self.evaluated}: {error!r}", flush=True)
             draft = home / "answers" / f"{path.stem}.tmp"
             draft.write_text(json.dumps({"text": text, "code": code}))
             draft.rename(draft.with_suffix(".json"))

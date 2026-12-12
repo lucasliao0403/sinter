@@ -30,6 +30,7 @@ from pathlib import Path
 from harness import machine, practice, runtime
 from harness.adapter import TARGETS, load_target
 from harness.config import AWS_KEYS, MODAL_APP, ROOT, WEIGHTS_VOLUME, dollars_per_second, gpu_type, modal_name
+from harness.errors import ERROR_TAIL, LOG_TAIL, HarnessError
 from harness.gpu import scratch
 from harness.gpu.arm import machine_root, unreadable, unreadable_message
 from harness.gpu.place import latest, sync
@@ -134,12 +135,12 @@ class LocalRunner:
             from harness.install import gpu_python
 
             if not (python := gpu_python(target)):
-                raise SystemExit(f"This machine has no GPU Python for {target}. Run: sinter setup --target {target}")
+                raise HarnessError(f"This machine has no GPU Python for {target}. Run: sinter setup --target {target}")
             if not (found := machine.gpu_name()):
-                raise SystemExit("This machine has no NVIDIA GPU that nvidia-smi lists.")
+                raise HarnessError("This machine has no NVIDIA GPU that nvidia-smi lists.")
             self.interpreter, self.gpu, self.weights = python, found, machine.weights_dir()
         if gpu and gpu != self.gpu:
-            raise SystemExit(f"The run is for {gpu}, and this machine has {self.gpu}. --gpu picks a Modal GPU, with "
+            raise HarnessError(f"The run is for {gpu}, and this machine has {self.gpu}. --gpu picks a Modal GPU, with "
                              "--modal; CUDA_VISIBLE_DEVICES limits the GPUs of this machine.")
 
     @property
@@ -148,9 +149,9 @@ class LocalRunner:
         return 0.0 if self.weights else dollars_per_second(self.gpu)
 
     def check_readable(self, paths: list) -> None:
-        """Ends the harness when the user of the code under test cannot read the GPU Python or ``paths``."""
+        """Raises a HarnessError when the user of the code under test cannot read the GPU Python or ``paths``."""
         if path := unreadable(paths, str(self.interpreter)):
-            raise SystemExit(unreadable_message(path))
+            raise HarnessError(unreadable_message(path))
 
     def stage(self, folder: Path, target: str, arms: list[str]) -> dict[str, str]:
         """Puts the harness in ``folder/harness`` and a copy of each arm's code in ``folder/code/<n>``. Returns the
@@ -217,7 +218,7 @@ class LocalRunner:
                                    *filled(arguments, str(self.weights or ""), job)],
                                   capture_output=True, text=True, timeout=timeout_s, env=env)
         if done.returncode:
-            raise RuntimeError(done.stderr[-3000:])
+            raise RuntimeError(done.stderr[-LOG_TAIL:])
         return done.stdout
 
     def home(self, campaign: str) -> Path:
@@ -253,8 +254,8 @@ class LocalRunner:
             except (IndexError, ValueError):
                 if timed_out:
                     return {"harness_error": f"the script reached the runner's time limit of {self.timeout_s} s "
-                                             f"and was stopped: {printed[-2000:]}"}
-                return {"harness_error": f"the script runner printed no result: {printed[-2000:]}"}
+                                             f"and was stopped: {printed[-ERROR_TAIL:]}"}
+                return {"harness_error": f"the script runner printed no result: {printed[-ERROR_TAIL:]}"}
 
     def practice(self, request: dict, folder: Path) -> dict:
         """``practice``, a copy in ``folder`` of the stored originals of the practice cases, when there are any."""
@@ -393,7 +394,8 @@ class ModalRunner:
             if not (missing := [path for path, size in wanted.items() if shown.get(path) != size]):
                 return
             time.sleep(10)
-        raise SystemExit(f"after 15 minutes the weights volume still lacks {len(missing)} files, such as {missing[0]}")
+        raise HarnessError(f"after 15 minutes the weights volume still lacks {len(missing)} files, such as "
+                           f"{missing[0]}")
 
     def python(self, script: str, files: dict[str, str], *arguments: str, timeout_s: int = 900,
                gpu: bool = False) -> str:
@@ -416,7 +418,7 @@ class ModalRunner:
             process = sandbox.exec("python", "/job/script.py", *filled(arguments, "/weights", "/job"))
             printed = process.stdout.read()
             if process.wait():
-                raise RuntimeError(process.stderr.read()[-3000:])
+                raise RuntimeError(process.stderr.read()[-LOG_TAIL:])
             return printed
         finally:
             sandbox.terminate()
@@ -525,7 +527,7 @@ class ModalRunner:
             return None
         try:
             held = json.loads(b"".join(volume.read_file(PRACTICE_KEYS)))
-        except Exception:  # an empty volume
+        except FileNotFoundError:  # a volume that fill_practice has not filled
             held = None
         if held != wanted:
             self.fill_practice(volume, originals, wanted)
@@ -550,7 +552,7 @@ class ModalRunner:
             process = sandbox.exec("bash", "-c", command)
             process.stdout.read()
             if process.wait():
-                raise RuntimeError(f"could not copy the practice originals: {process.stderr.read()[-2000:]}")
+                raise RuntimeError(f"could not copy the practice originals: {process.stderr.read()[-ERROR_TAIL:]}")
         finally:
             sandbox.terminate()
 
@@ -585,5 +587,5 @@ class ModalRunner:
         lines = process.stdout.read().strip().splitlines()
         process.wait()
         if not lines:
-            raise RuntimeError(f"the script runner printed nothing: {process.stderr.read()[-2000:]}")
+            raise RuntimeError(f"the script runner printed nothing: {process.stderr.read()[-ERROR_TAIL:]}")
         return json.loads(lines[-1])

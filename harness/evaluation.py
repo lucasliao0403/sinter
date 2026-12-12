@@ -8,6 +8,7 @@ from harness import keys
 from harness.adapter import TARGETS, starting_code
 from harness.compare import Limits
 from harness.config import gpu_type
+from harness.errors import LOG_TAIL, HarnessError
 from harness.store import open_store
 from harness.workload import DEFAULT, hidden_key, shares
 
@@ -97,6 +98,14 @@ def read_result(store_uri: str, out: str) -> dict:
     return json.loads(open_store(store_uri).get(keys.result(out)))
 
 
+def ran_result(store_uri: str, out: str, log: str, run: str = "the run") -> dict:
+    """``read_result``, or a HarnessError with the end of the run's ``log`` when ``run`` wrote no result."""
+    try:
+        return read_result(store_uri, out)
+    except Exception as error:
+        raise HarnessError(f"{run} wrote no result: {error!r}\n{log[-LOG_TAIL:]}")
+
+
 def limits_key(gpu: str, option: str = "", workload: str = DEFAULT) -> str:
     """The key of ``limits.json``: the GPU type without the count, then the options of the run and ``workload=<name>`` for a workload
     other than the default, each after a space."""
@@ -125,6 +134,6 @@ def limits(target: str, gpu: str, option: str = "", workload: str = DEFAULT) -> 
     known = read_limits(target)
     key = next((key for key in (limits_key(gpu, option, workload), limits_key(gpu, option)) if key in known), None)
     if key is None:
-        raise SystemExit(f"No allowed difference is set for {target} on {limits_key(gpu, option)}. Run "
-                         "`sinter calibrate --write` first.")
+        raise HarnessError(f"No allowed difference is set for {target} on {limits_key(gpu, option)}. Run "
+                           "`sinter calibrate --write` first.")
     return Limits.of(known[key])
