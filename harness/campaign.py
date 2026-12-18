@@ -555,6 +555,12 @@ class Campaign:
 
     def test(self, arguments: list[str]) -> tuple[str, int]:
         """The quick stage on the kinds that the agent names, then every kind."""
+        if arguments[:1] in (["-h"], ["--help"]):
+            return ('Usage: .harness/bin/test <kinds> "<hypothesis>". Name the kinds of input where you expect '
+                    'the largest gain, for example .harness/bin/test 1 5 15 "fuse the two norm kernels". With '
+                    'no kind it uses the first kind, and `all` names every kind. A test commits the files as '
+                    'they are now with the hypothesis as the subject, and measures the commit against the '
+                    'current best.'), 0
         if ended := self.budget.ending():
             return ended
         kinds, hypothesis, wrong = self.named_kinds(arguments)

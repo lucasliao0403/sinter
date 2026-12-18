@@ -77,6 +77,13 @@ def test_a_hypothesis_of_several_lines_is_kept_whole_on_one_line(campaign):
     assert (kinds, hypothesis, wrong) == (["2", "1"], "fuse the norms; cache the rotation", "")
 
 
+def test_help_prints_the_usage_of_test_and_runs_nothing(campaign):
+    for flag in ("-h", "--help"):
+        text, code = campaign.test([flag])
+        assert code == 0 and text.startswith("Usage: .harness/bin/test")
+    assert attempts(campaign.store, "fake") == []
+
+
 def test_a_good_change_is_kept_and_profiled(campaign, tmp_path):
     report = session(campaign, tmp_path, FAST, "compute each row once")
     state, (record,) = campaign.state, attempts(campaign.store, "fake")
