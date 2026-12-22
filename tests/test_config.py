@@ -3,8 +3,25 @@ import importlib
 import re
 from pathlib import Path
 
+import pytest
+
 from harness.config import AWS_KEYS, ROOT, default_campaigns, store_uri
 from harness.hosts import PASSED
+
+
+@pytest.fixture(autouse=True)
+def restored_config_module():
+    """A reload binds new dicts in ``harness.config``, and a module that imported one of them keeps the old one:
+    ``tests/test_scratch.py`` patches ``GPU_DOLLARS_PER_SECOND`` that way, while ``dollars_per_second`` reads the dict
+    of the reloaded module, so the test passes alone and fails in a whole run. The names go back as this file found
+    them."""
+    from harness import config
+
+    found = dict(vars(config))
+    yield
+    for name, value in found.items():
+        if vars(config).get(name) is not value:
+            setattr(config, name, value)
 
 
 def test_the_default_campaign_folder_is_outside_the_home_folder_on_macos_and_on_linux():
